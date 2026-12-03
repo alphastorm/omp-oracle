@@ -572,7 +572,7 @@ function buildOracleToolErrorDetails(toolName: OracleToolErrorSource, error: unk
       code: "relay_unavailable",
       message,
       rejectedValue: message.replace(/^ChatGPT browser relay is unavailable: /, "").replace(/ \(.*$/, ""),
-      suggestedNextStep: "Start the Chrome that serves browser.chatGptRelayEndpoint (the dedicated account browser, or signed-in Chrome with the relay extension connected), then retry. If that endpoint is not the intended one, correct browser.chatGptRelayEndpoint in the agent-level oracle.json instead. Do not call oracle_auth: relay mode refuses cookie import.",
+      suggestedNextStep: "Start the Chrome that serves browser.chatGptRelayEndpoint. If the endpoint has changed, update it in the agent-level oracle.json before retrying. With the Oh My Pi 19.1+ relay, use the current port from ~/.omp/browser-relay/endpoints/<pid>-<port>; it changes when Chrome restarts. Do not call oracle_auth: relay mode refuses cookie import.",
     };
   }
 

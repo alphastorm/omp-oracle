@@ -232,7 +232,7 @@ The default sign-in transport separates long-lived provider authentication from 
 
 ### Existing-Chrome relay transport
 
-Setting `browser.chatGptRelayEndpoint` (for example `http://127.0.0.1:9224`) in agent-level config routes ChatGPT jobs through an already signed-in Chrome over a CDP relay—or directly over native loopback CDP on a dedicated persistent user-data directory—without copying cookies.
+Setting `browser.chatGptRelayEndpoint` in agent-level config routes ChatGPT jobs through an already signed-in Chrome over a CDP relay—or directly over native loopback CDP on a dedicated persistent user-data directory—without copying cookies.
 
 On native CDP, account isolation comes from Chrome's separate profile directory rather than an account switcher, and the worker neither owns that Chrome process nor checks an email identity; Grok stays on its isolated seed profile. Setup recipes are in [Existing-Chrome relay](OPERATIONS.md#existing-chrome-relay-chatgpt-only) and [Dedicated account in persistent Chrome](OPERATIONS.md#dedicated-account-in-persistent-chrome).
 
