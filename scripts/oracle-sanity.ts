@@ -4457,7 +4457,7 @@ async function testArchiveOversizeErrorExplainsRetryPlan(): Promise<void> {
     await assertRejects(
       () => createArchiveForTesting(fixtureDir, ["big.bin"], archivePath, { maxBytes: 8 * 1024 }),
       "archive oversize errors should explain the configured size limit and retry plan",
-      "Oracle archive exceeds provider upload limit (0.01 MiB) after default exclusions.",
+      "Oracle archive exceeds provider upload limit (0.01 MiB, 8192 bytes) after default exclusions.",
     );
     await assertRejects(
       () => createArchiveForTesting(fixtureDir, ["big.bin"], archivePath, { maxBytes: 8 * 1024 }),

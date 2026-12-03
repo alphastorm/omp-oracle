@@ -11,7 +11,7 @@ Scan this table for current package and runtime support before checking the evid
 | Package | `omp-oracle` `0.4.16` on npm (`main` on GitHub) | Remove upstream `pi-oracle` before installing |
 | Hosts | Oh My Pi (OMP) and `pi` (`^1.8.0` baseline) | Persisted host session required |
 | Platforms | macOS and Ubuntu Linux; Windows native (declared) | Node.js `>=22.19.0`; Node 24 for release validation |
-| Providers | ChatGPT (`.tar.zst`, `250 MiB`) and Grok (`.tar.gz`, `200 MiB`) | Nine ChatGPT presets; Grok `heavy` mode |
+| Providers | ChatGPT (`.tar.zst`, `250 MiB`) and Grok (`.tar.gz`, `150 MB`) | Nine ChatGPT presets; Grok `heavy` mode |
 | Sign-in transports | Isolated seed profile, existing-Chrome relay, managed browser | Relay and managed browser are ChatGPT-only |
 
 ## Reading this page
@@ -78,12 +78,12 @@ Each provider pairs an archive format and upload ceiling after [default exclusio
 | --- | --- | --- | --- |
 | ChatGPT model presets | Eight model presets (default `pro_extended`) | `.tar.zst`, `250 MiB` | Seed profile (default), relay, or managed browser; **required by the release gate** on shared Chrome |
 | ChatGPT Deep Research | `preset: "deep_research"` (composer tool) | `.tar.zst`, `250 MiB` | Relay or managed browser only; **observed** |
-| Grok | `mode: "heavy"` only | `.tar.gz`, `200 MiB` | Seed profile only; not exercised by the fork's release gate (upstream manual upload testing is recorded below) |
+| Grok | `mode: "heavy"` only | `.tar.gz`, `150 MB` | Seed profile only; not exercised by the fork's release gate |
 
 - Preset ids and labels (`pro_standard`, `pro_extended`, `thinking_light`, `thinking_standard`, `thinking_extended`, `thinking_heavy`, `instant`, `instant_auto_switch`, and `deep_research`, defined in `ORACLE_SUBMIT_PRESETS`) are listed in [Providers and presets in the README](../README.md#providers-and-presets); human-readable labels normalize to their canonical preset ids.
 - Transport setup is covered in [Existing-Chrome relay](OPERATIONS.md#existing-chrome-relay-chatgpt-only) and [Managed ChatGPT browser](OPERATIONS.md#managed-chatgpt-browser-dedicated-account); [ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof) exercises the eight model presets through the operator's configured relay or managed browser, and [fork evidence](RELEASE.md#fork-evidence-omp-oracle) records per-release runs.
 - `deep_research` turns on the composer tool without changing the model picker and fails on the isolated seed profile with `deep_research_report_unreadable`; for capture internals, see [Collection in Architecture](ARCHITECTURE.md#collection).
-- Upload ceilings apply after default exclusions and whole-repo pruning. Grok uses `.tar.gz` because its execution environment can lack `zstd`; manual testing against `https://grok.com` accepted a `200 MiB` upload and rejected `200 MiB` + `1 byte`.
+- Upload ceilings apply after default exclusions and whole-repo pruning. Grok uses `.tar.gz` because its execution environment can lack `zstd`. Its `150 MB` ceiling is 150,000,000 bytes, following the [Grok website FAQ](https://docs.x.ai/grok/faq#what-are-the-file-size-and-upload-limits).
 - `browser.chatGptRelayEndpoint` also accepts a [dedicated account in persistent Chrome](OPERATIONS.md#dedicated-account-in-persistent-chrome) over native loopback Chrome DevTools Protocol (CDP): `instant` preset upload, response capture, owned-tab cleanup, and cross-origin frame capture are **observed** on macOS there. Deep Research with native Markdown export is **observed** through the managed browser and Oh My Pi relay; manual persistent Chrome has no recorded Deep Research run.
 
 ## Known limits

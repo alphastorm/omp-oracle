@@ -10,7 +10,7 @@ Before running `/oracle-auth` or `/oracle`, confirm that your machine and host s
 
 - `agent-browser` `0.45.0` or newer is required on every transport.
 - `tar` on `PATH` is required to build the context archive (the compressed copy of selected project files that a job uploads).
-- `zstd` on `PATH` is required when the provider (ChatGPT or Grok) is ChatGPT, which uploads `.tar.zst` archives (`250 MiB` upload ceiling); Grok uploads `.tar.gz` archives (`200 MiB` upload ceiling) and needs no `zstd`.
+- `zstd` on `PATH` is required when the provider (ChatGPT or Grok) is ChatGPT, which uploads `.tar.zst` archives (`250 MiB` upload ceiling); Grok uploads `.tar.gz` archives (`150 MB` upload ceiling) and needs no `zstd`.
 - `cp` on `PATH` (or `PI_ORACLE_CP_PATH`) is required on macOS when isolated-seed jobs clone profiles with `apfs-clone`.
 - Chrome or a Chromium-family binary (`browser.executablePath`) is required for the isolated seed profile and the managed browser.
 - A persisted host session is required (do not pass `--no-session`; pass `--session-dir` in print mode).
@@ -651,7 +651,7 @@ Failed tool calls return `details.error.code`, and failed worker runs (marked `W
 | `follow_up_job_missing_chat_url` | Completed `followUpJobId` has no saved `chatUrl` | Retry with a completed job that recorded a `chatUrl` |
 | `job_not_found` | `jobId` is absent (or outside current project on cancel) | Run `/oracle-status` to find a valid job id |
 | `job_wrong_project` | `oracle_read` queried another project's job without `projectId` | Retry with the reported owning `projectId` ([Another project](#read-a-job-from-another-project)) |
-| `archive_too_large` | Compressed archive exceeds `250 MiB` (ChatGPT) or `200 MiB` (Grok) | Retry once with fewer or narrower `files` paths |
+| `archive_too_large` | Compressed archive exceeds `250 MiB` (ChatGPT) or `150 MB` (Grok) | Retry once with fewer or narrower `files` paths |
 | `submit_aborted` | The caller cancelled before the job queued or a worker started | Nothing is running for this request; resubmit only if still wanted |
 | `<tool>_failed` | Uncaught tool error (`oracle_submit_failed`, `oracle_read_failed`, etc.) | Read `details.error.message`, fix the reported cause, and retry |
 | `agent_browser_timeout` | Worker: `agent-browser` command exceeded its timeout | Check `prompt-send-state` before retrying ([Driver command timed out](#a-driver-command-timed-out)) |
