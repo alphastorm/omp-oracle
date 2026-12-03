@@ -268,3 +268,12 @@ test("an aborted Git listing does not fall back to archiving ignored files", asy
     archiveFormat: "tar.gz", signal: AbortSignal.abort(error),
   }), (reason) => reason === error);
 });
+
+test("keystores and env credentials are excluded while env templates in any case survive", async (t) => {
+  const { cwd, git, put, expand } = await projectFixture(t);
+  git(cwd, "init", "-q");
+  for (const file of ["a.jks", "b.keystore", ".ENV", ".Env.Local", ".env.defaults", ".ENV.EXAMPLE", "legacy.KEY"]) await put(file);
+  git(cwd, "add", "-f", ".");
+  assert.deepEqual(await expand(cwd, ["."]), [".ENV.EXAMPLE", ".env.defaults", "legacy.KEY"]);
+  assert.deepEqual(await expand(cwd, ["a.jks", ".Env.Local"]), [".Env.Local", "a.jks"]);
+});
