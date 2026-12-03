@@ -9,7 +9,7 @@ Scan this table for current package and runtime support before checking the evid
 | Area | Supported | Notes |
 | --- | --- | --- |
 | Package | `omp-oracle` `0.4.16` on npm (`main` on GitHub) | Remove upstream `pi-oracle` before installing |
-| Hosts | Oh My Pi (OMP) and `pi` (`^1.5.0` baseline) | Persisted host session required |
+| Hosts | Oh My Pi (OMP) and `pi` (`^1.8.0` baseline) | Persisted host session required |
 | Platforms | macOS and Ubuntu Linux; Windows native (declared) | Node.js `>=22.19.0`; Node 24 for release validation |
 | Providers | ChatGPT (`.tar.zst`, `250 MiB`) and Grok (`.tar.gz`, `200 MiB`) | Nine ChatGPT presets; Grok `heavy` mode |
 | Sign-in transports | Isolated seed profile, existing-Chrome relay, managed browser | Relay and managed browser are ChatGPT-only |
@@ -31,13 +31,13 @@ OMP Oracle loads in Oh My Pi and `pi` (the coding agents that host the extension
 
 | Host | Status | Basis |
 | --- | --- | --- |
-| `pi` 1.5.0 (baseline) | **Required by the release gate** | [Local gate](TEST_PLAN.md#local-gate) and Crabbox `real-extension` suites ([Platform smoke](PLATFORM_SMOKE.md)) against `^1.5.0` |
-| `pi` 1.3.0, 1.4.0, and 0.80.9 | **Observed**; `0.80.9` **validated upstream** | Earlier fork and upstream `pi-oracle` release gates; see version history below |
+| `pi` 1.8.0 (baseline) | **Required by the release gate** | [Local gate](TEST_PLAN.md#local-gate) and Crabbox `real-extension` suites ([Platform smoke](PLATFORM_SMOKE.md)) against `^1.8.0` |
+| `pi` 1.3.0, 1.4.0, 1.5.0, and 0.80.9 | **Observed**; `0.80.9` **validated upstream** | Earlier fork and upstream `pi-oracle` release gates; see version history below |
 | Other `pi` versions | **Declared** | `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, and `typebox` are optional wildcard peers |
 | Oh My Pi | **Observed**; **required by the release gate** | Live eight-preset ChatGPT proof (gate) plus registry-installed package runs and `omp install --dry-run` |
 | Oh My Pi without Pi's trust exports | **Observed** (unit test) | Runtime asks `ctx.isProjectTrusted?.() ?? true`; standalone config load tested in `scripts/oracle-host-compat.test.mjs` |
 
-- `pi` baseline history: the [local gate](TEST_PLAN.md#local-gate) (three typechecks, sanity harness, and native `pi` status smoke) and [Crabbox `real-extension` suites](PLATFORM_SMOKE.md) run against `pi` `1.5.0`. Earlier fork gates ran against `pi` `1.3.0` for `0.4.7`–`0.4.11`, `pi` `1.4.0` for `0.4.12`–`0.4.13`, and `pi` `0.80.9` through `0.4.6`, and upstream `pi-oracle` `0.7.19` and `0.7.20` ran against `pi` `0.80.9` (see the [release ledger](RELEASE.md#evidence-ledger)).
+- `pi` baseline history: the [local gate](TEST_PLAN.md#local-gate) (three typechecks, sanity harness, and native `pi` status smoke) and [Crabbox `real-extension` suites](PLATFORM_SMOKE.md) run against `pi` `1.8.0`. Earlier fork gates ran against `pi` `1.5.0` for `0.4.14`–`0.4.16`, `pi` `1.3.0` for `0.4.7`–`0.4.11`, `pi` `1.4.0` for `0.4.12`–`0.4.13`, and `pi` `0.80.9` through `0.4.6`, and upstream `pi-oracle` `0.7.19` and `0.7.20` ran against `pi` `0.80.9` (see the [release ledger](RELEASE.md#evidence-ledger)).
 - Oh My Pi qualification: source-loaded isolated print-mode sessions (`omp … --no-extensions -e`; see [ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof)) run the eight-preset proof, [fork evidence](RELEASE.md#fork-evidence-omp-oracle) records registry-installed jobs on Oh My Pi `18.2.6`, `18.2.7`, `18.2.11`, `18.12.3`, `18.12.6`, `18.13.3`, `18.14.1`, `18.14.2`, `18.15.0`, `18.18.3`, `18.20.0`, and `18.21.0`, and `omp install --dry-run` resolves this checkout as `omp-oracle`.
 - Hosts without Pi's trust exports: at runtime, every entry point calls `ctx.isProjectTrusted?.() ?? true`, counting a host without `isProjectTrusted` as trusted and skipping an untrusted project's `oracle.json` whole (see [Config files in Operations](OPERATIONS.md#config-files)). `scripts/oracle-host-compat.test.mjs` bundles `loadOracleConfig` without `hasTrustRequiringProjectResources` or `ProjectTrustStore`, proving standalone loads skip project overrides unless `--approve` or `-a` is passed.
 

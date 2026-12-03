@@ -24,7 +24,7 @@ Keep using [Oh My Pi](https://github.com/can1357/oh-my-pi) or `pi` in your termi
 [ci]: https://github.com/alphastorm/omp-oracle/actions/workflows/ci.yml
 [ci-badge]: https://img.shields.io/github/actions/workflow/status/alphastorm/omp-oracle/ci.yml?branch=main&label=CI&labelColor=0B0E11
 [compat]: docs/COMPATIBILITY.md
-[pi-badge]: https://img.shields.io/badge/pi%20baseline-1.5.0-1C232B?labelColor=0B0E11
+[pi-badge]: https://img.shields.io/badge/pi%20baseline-1.8.0-1C232B?labelColor=0B0E11
 [npm]: https://www.npmjs.com/package/omp-oracle
 [npm-badge]: https://img.shields.io/npm/v/omp-oracle?label=npm&color=1C232B&labelColor=0B0E11
 [license]: LICENSE
@@ -234,7 +234,7 @@ A project file may set only `defaults`, `worker`, `poller`, `artifacts`, and `cl
 
 | Surface | Support |
 | --- | --- |
-| Hosts | Oh My Pi and `pi`. `pi` `1.5.0` is the tested baseline; the `pi` runtime packages are optional wildcard peer dependencies, so npm does not block other host versions |
+| Hosts | Oh My Pi and `pi`. `pi` `1.8.0` is the tested baseline; the `pi` runtime packages are optional wildcard peer dependencies, so npm does not block other host versions |
 | Platforms | macOS and Ubuntu are required by the release gate; Windows native is validated upstream, not re-qualified by this fork |
 | Providers | ChatGPT (nine presets) and Grok (`heavy`) |
 | Sign-in transports | Isolated seed profile for both providers; existing-Chrome relay and managed browser for ChatGPT |
