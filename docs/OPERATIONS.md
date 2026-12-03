@@ -96,17 +96,19 @@ Before starting, sign in to ChatGPT or Grok in your local Chrome, Chromium, or C
 
 The existing-Chrome relay drives one job-owned pinned tab in a signed-in Chrome you already run behind a loopback CDP endpoint, without copying cookies.
 
-You need a signed-in Chrome session, `agent-browser` `0.41.2` or newer with pinned-tab support, and a loopback CDP relay—such as Oh My Pi's browser relay on `http://127.0.0.1:9224` or a Chrome started with `--remote-debugging-port` ([Dedicated account in persistent Chrome](#dedicated-account-in-persistent-chrome))—that exposes target discovery (`Target.getTargets`), creation, attachment, and closure. Older OMP relay builds without `Target.getTargets` cannot serve `agent-browser`.
+You need signed-in Chrome, an [`agent-browser` version with pinned-tab support](COMPATIBILITY.md#driver-version-floor), and a loopback CDP endpoint that exposes target discovery (`Target.getTargets`), creation, attachment, and closure. Use the Oh My Pi relay below, or start a [dedicated Chrome with `--remote-debugging-port`](#dedicated-account-in-persistent-chrome).
 
-Do not run `/oracle-auth` or `oracle_auth` in relay mode; both refuse cookie import when `browser.chatGptRelayEndpoint` is set.
+On Oh My Pi 19.1 and later, the omp Chrome extension's native host serves the relay on an OS-assigned loopback port. There is no fixed port or `omp browser-relay --port` server command.
 
-1. Set `browser.chatGptRelayEndpoint` in your agent-level `oracle.json`:
+1. In the Chrome you intend to use, make sure the omp extension is loaded and complete any ChatGPT sign-in or human verification. Do not run `/oracle-auth` or `oracle_auth`: relay mode refuses cookie import.
+2. List `~/.omp/browser-relay/endpoints/`. Entries are named `<pid>-<port>`. Use `kill -0 <pid>` to check that the native host is still running and use the port for your intended Chrome. Check `http://127.0.0.1:<port>/json/version`; it returns `webSocketDebuggerUrl` once the extension is connected.
+3. Set `browser.chatGptRelayEndpoint` in your agent-level `oracle.json`, replacing `<port>` with the current port:
    ```json
-   { "browser": { "chatGptRelayEndpoint": "http://127.0.0.1:9224" } }
+   { "browser": { "chatGptRelayEndpoint": "http://127.0.0.1:<port>" } }
    ```
-   Save the file.
-2. Complete ChatGPT login or any human verification directly in that Chrome window so ChatGPT opens ready to chat.
-3. Check the session footer (or ask the agent to call `oracle_preflight`); you see `oracle: ready` or `Relay transport reachable at http://127.0.0.1:9224.`
+4. Check the session footer for `oracle: ready` or run `oracle_preflight` to confirm the relay is reachable.
+
+Oracle does not discover the relay port. Check and update the endpoint when Chrome restarts. Use the [managed ChatGPT browser](#managed-chatgpt-browser-dedicated-account) if you want Oracle to handle the browser and port without manual updates.
 
 #### How the relay behaves
 
@@ -625,7 +627,7 @@ Failed tool calls return `details.error.code`, and failed worker runs (marked `W
 | `oracle_profile_path_unsafe` | Seed or runtime dir is inside a real browser profile | Move `authSeedProfileDir` and `runtimeProfilesDir` outside real browser roots |
 | `runtime_profiles_dir_unwritable` | `browser.runtimeProfilesDir` cannot be created or written | Fix permissions or set a writable `browser.runtimeProfilesDir` |
 | `jobs_dir_unwritable` | `PI_ORACLE_JOBS_DIR` cannot be created or written | Fix `PI_ORACLE_JOBS_DIR` permissions or set a writable directory |
-| `relay_unavailable` | `browser.chatGptRelayEndpoint` fails `/json/version` check | Start the relay Chrome or fix `chatGptRelayEndpoint`; never call `oracle_auth` ([Relay](#existing-chrome-relay-chatgpt-only)) |
+| `relay_unavailable` | `browser.chatGptRelayEndpoint` fails `/json/version` check | Start the relay Chrome and check the configured endpoint against the current port; never call `oracle_auth` ([Relay](#existing-chrome-relay-chatgpt-only)) |
 | `managed_browser_profile_missing` | `browser.chatGptManagedProfileDir` does not exist | Run `/oracle-auth` to open and sign into managed Chrome ([Managed browser](#managed-chatgpt-browser-dedicated-account)) |
 | `managed_browser_in_use` | Chrome holds managed profile without Oracle's DevTools port | Quit that Chrome window and retry ([Managed browser](#managed-chatgpt-browser-dedicated-account)) |
 | `archive_input_required` | `oracle_submit` `files` array is empty | Pass at least one project-relative path in `files` |
