@@ -16,7 +16,7 @@ test('accepted continuation recognizes stop controls but not quoted prose', () =
     assert(providerSendAccepted(before, { ...before, stopStreaming: chatGptStreamingVisible(snapshot) }));
   }
   assert.equal(chatGptStreamingVisible('- textbox "Stop answering" [ref=e1]\n- button "Send prompt" [ref=e2]\nStop streaming'), false);
-  assert.equal(chatGptStreamingVisible('- button "Stop answering" [ref=e1] [disabled]'), false);
+  assert.equal(chatGptStreamingVisible('- button "Stop answering" [disabled, ref=e1]'), false);
   // The redesigned composer relabels one submit button; its Send state is idle.
   assert.equal(chatGptStreamingVisible('- textbox "Ask ChatGPT" [ref=e1]\n- button "Send" [ref=e2]'), false);
 });
