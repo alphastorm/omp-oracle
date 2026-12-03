@@ -27,6 +27,7 @@ jobs:
           persist-credentials: false
           # Full history, so a later step can prove the tagged commit is on main.
           fetch-depth: 0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       # No dependency cache in a release build: a poisoned cache entry would be published.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -48,9 +49,9 @@ jobs:
       - name: Install archive tools
         run: sudo apt-get update -qq && sudo apt-get install -y -qq zstd
       - name: Install dependencies
-        run: npm ci --no-audit --no-fund
+        run: pnpm install --frozen-lockfile
       - name: Run the local gate
-        run: npm run verify:oracle
+        run: pnpm run verify:oracle
       - name: Pack
         run: mkdir -p "$RUNNER_TEMP/package" && npm pack --pack-destination "$RUNNER_TEMP/package"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

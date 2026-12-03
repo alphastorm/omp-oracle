@@ -12,22 +12,22 @@ export default {
   workflows: {
     everyday: {
       description: "Fast local validation for normal iteration.",
-      commands: ["npm run verify:oracle"],
+      commands: ["pnpm run verify:oracle"],
     },
     platformSensitive: {
       description: "Doctor plus focused platform target/suite runs for platform-sensitive changes.",
       commands: [
-        "npm run smoke:platform:doctor",
+        "pnpm run smoke:platform:doctor",
         "node scripts/platform-smoke.mjs run --target <target> --suite <suite>",
       ],
     },
     platformMatrix: {
       description: "Doctor-first packed-install proof on every required target.",
-      commands: ["npm run smoke:platform:all"],
+      commands: ["pnpm run smoke:platform:all"],
     },
     release: {
       description: "Full release gate: local verification, offline capture proof, fresh ChatGPT preset proof, then the doctor-first platform matrix.",
-      commands: ["npm run release:check"],
+      commands: ["pnpm run release:check"],
     },
   },
   requiredCrabbox: {

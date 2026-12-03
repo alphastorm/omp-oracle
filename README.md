@@ -258,10 +258,11 @@ The [documentation index](docs/README.md) lists every document by task.
 
 ## Contributing
 
-Run the local gate before you open a pull request:
+With the pnpm version in `package.json`, install the locked dependencies and run the local gate before you open a pull request:
 
 ```bash
-npm run verify:oracle
+pnpm install --frozen-lockfile
+pnpm run verify:oracle
 ```
 
 [Contributing](CONTRIBUTING.md) covers the workflow and the [repository layout](CONTRIBUTING.md#repository-layout). [Which check to run](docs/TEST_PLAN.md#which-check-to-run) maps each kind of change to the check that proves it.

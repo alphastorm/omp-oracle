@@ -2,7 +2,7 @@
 // Purpose: Release-blocking proof gate for live ChatGPT preset selection.
 // Responsibilities: Validate that a fresh manual/live oracle job matrix covered every canonical ChatGPT preset before publish.
 // Scope: Maintainer release safety only; the script does not submit jobs or touch provider accounts.
-// Usage: npm run release:proof:chatgpt-presets, or `node scripts/oracle-chatgpt-preset-proof.mjs template`.
+// Usage: pnpm run release:proof:chatgpt-presets, or `node scripts/oracle-chatgpt-preset-proof.mjs template`.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";

@@ -74,13 +74,13 @@ Paths below are relative to the repository root; `assets/` and `site/` are repos
 | `assets/og.png` | GitHub social preview and site `og:image` (`1280×640`) |
 | `site/` | public site (`alphastorm.github.io/omp-oracle`), first-party fonts as specified above; `.github/workflows/pages.yml` stages `logo.svg`, `favicon.svg`, and `og.png` from `assets/` at deploy time, so `site/` carries no copies |
 
-`npm run test:site` (part of `npm run verify:oracle`) checks staged brand assets, `og.png` dimensions, and page metadata coherence; see [Local gate](TEST_PLAN.md#local-gate).
+`pnpm run test:site` (part of `pnpm run verify:oracle`) checks staged brand assets, `og.png` dimensions, and page metadata coherence; see [Local gate](TEST_PLAN.md#local-gate).
 
 ## Regeneration
 
-After editing an artwork source, run `npm run render:assets` to render `banner` and `og` with headless Chrome (from `-- --chrome <path>`, `CHROME`, `PATH`, or the default install) and verify each PNG's dimensions; pass target names to render a subset (`npm run render:assets -- og`). Rendering requires network access for the webfonts.
+After editing an artwork source, run `pnpm run render:assets` to render `banner` and `og` with headless Chrome (from `--chrome <path>`, `CHROME`, `PATH`, or the default install) and verify each PNG's dimensions; pass target names to render a subset (`pnpm run render:assets og`). Rendering requires network access for the webfonts.
 
-`npm run render:assets -- --check` renders without writing and fails when a committed PNG does not match its source. Because byte equality holds only for the Chrome build and fonts that produced the committed PNG, `--check` is a same-machine check and stays out of the local gate.
+`pnpm run render:assets --check` renders without writing and fails when a committed PNG does not match its source. Because byte equality holds only for the Chrome build and fonts that produced the committed PNG, `--check` is a same-machine check and stays out of the local gate.
 
 ## README header
 

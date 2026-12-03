@@ -1,6 +1,6 @@
 # OMP Oracle test plan
 
-This test plan is for contributors and maintainers choosing and running the validation check that proves a change in OMP Oracle (`omp-oracle`) for Oh My Pi (OMP) or `pi`. Start with the local gate (`npm run verify:oracle`), then add live or cross-platform checks only when the changed surface requires them.
+This test plan is for contributors and maintainers choosing and running the validation check that proves a change in OMP Oracle (`omp-oracle`) for Oh My Pi (OMP) or `pi`. Start with the local gate (`pnpm run verify:oracle`), then add live or cross-platform checks only when the changed surface requires them.
 
 Companion docs: [Architecture](ARCHITECTURE.md) · [Operations](OPERATIONS.md) · [Platform smoke](PLATFORM_SMOKE.md) · [Release](RELEASE.md)
 
@@ -10,18 +10,18 @@ Match the surface you changed to the narrowest check that proves it:
 
 | Situation | Run | Proves |
 | --- | --- | --- |
-| Everyday local iteration (local gate) | `npm run verify:oracle` (`npm test` is an alias) ([Local gate](#local-gate)) | Ten fast local checks pass: syntax, bundle, smoke invariants, unit, site, and doc tests, three typechecks, sanity, and dry-run pack. |
+| Everyday local iteration (local gate) | `pnpm run verify:oracle` (`pnpm test` is an alias) ([Local gate](#local-gate)) | Ten fast local checks pass: syntax, bundle, smoke invariants, unit, site, and doc tests, three typechecks, sanity, and dry-run pack. |
 | Native `pi` status and read smoke | `node --test scripts/oracle-native.test.mjs` ([Native `pi` status and read smoke](#native-pi-status-and-read-smoke)) | Installed `pi` dispatches `/oracle-status` and `/oracle-read` offline, enforces cross-project `projectId`, and persists observed selections. |
-| Response capture or recollection change | `npm run proof:capture` ([Collection proof](#collection-proof)) | Headless Chromium against local fixture pages proves composer hydration, turn binding, code and Deep Research capture, and recollection. |
-| Platform-focused syntax and invariant sanity | `npm run check:platform-smoke`, `npm run sanity:oracle:platform`, or `npm run verify:oracle:platform` ([Platform checks](#platform-checks)) | Crabbox harness invariants, real-smoke syntax, platform-sensitive sanity assertions, and `npm pack --dry-run` pass before launching targets. |
+| Response capture or recollection change | `pnpm run proof:capture` ([Collection proof](#collection-proof)) | Headless Chromium against local fixture pages proves composer hydration, turn binding, code and Deep Research capture, and recollection. |
+| Platform-focused syntax and invariant sanity | `pnpm run check:platform-smoke`, `pnpm run sanity:oracle:platform`, or `pnpm run verify:oracle:platform` ([Platform checks](#platform-checks)) | Crabbox harness invariants, real-smoke syntax, platform-sensitive sanity assertions, and `npm pack --dry-run` pass before launching targets. |
 | Runtime or extension code change | [Isolated `pi` session smoke](#isolated-pi-session-smoke) | Local extension loads in isolated `pi` or `omp` sessions, excludes local tool state, rejects symlink escapes, and gathers agent feedback. |
 | Managed-browser change | [Managed browser mode](#managed-browser-mode) | `browser.chatGptManagedProfileDir` launch, attach, per-command browser-identity checks, and the idle keeper quit succeed in an isolated state directory. |
 | Auth seed or bootstrap change | [Auth recovery drill](#auth-recovery-drill) and [Auth timeout check](#oracle-auth-timeout-when-agent-browser-hangs) | Unauthenticated seeds fail at submission before archiving, `/oracle-auth` repairs the seed and aborts hung drivers, and the next job completes. |
-| Platform-sensitive change | `npm run smoke:platform:doctor`, then `node scripts/platform-smoke.mjs run --target <target> --suite <suite>` ([Platform smoke](PLATFORM_SMOKE.md)) | Doctor preflight and the affected target (`macos` or `ubuntu`) and suite (`platform-build` or `real-extension`) pass. |
-| Platform matrix proof | `npm run smoke:platform:all` ([Platform smoke](PLATFORM_SMOKE.md)) | Doctor-first packed-install `platform-build` and `real-extension` (`npm run smoke:real:packed`) suites pass on `macos` and `ubuntu` on Node 24+. |
-| ChatGPT preset proof (check vs produce) | `npm run release:proof:chatgpt-presets` or `npm run release:proof:chatgpt-presets:run` ([ChatGPT preset proof](#chatgpt-preset-proof)) | Live loaded-extension jobs complete and verify across all eight model presets before release or after model-selection changes. |
-| Publish / release gate | `npm run release:check` ([Release gate](#release-gate)) | Local gate, offline collection proof, live ChatGPT preset proof, and the required Crabbox platform matrix pass in order. |
-| Brand artwork (`assets/*.html`) | `npm run render:assets`, then `npm run render:assets -- --check` ([Brand artwork](#brand-artwork)) | Re-renders `assets/banner.png` and `assets/og.png` from `assets/*.html` and verifies dimensions and same-machine byte equality. |
+| Platform-sensitive change | `pnpm run smoke:platform:doctor`, then `node scripts/platform-smoke.mjs run --target <target> --suite <suite>` ([Platform smoke](PLATFORM_SMOKE.md)) | Doctor preflight and the affected target (`macos` or `ubuntu`) and suite (`platform-build` or `real-extension`) pass. |
+| Platform matrix proof | `pnpm run smoke:platform:all` ([Platform smoke](PLATFORM_SMOKE.md)) | Doctor-first packed-install `platform-build` and `real-extension` (`pnpm run smoke:real:packed`) suites pass on `macos` and `ubuntu` on Node 24+. |
+| ChatGPT preset proof (check vs produce) | `pnpm run release:proof:chatgpt-presets` or `pnpm run release:proof:chatgpt-presets:run` ([ChatGPT preset proof](#chatgpt-preset-proof)) | Live loaded-extension jobs complete and verify across all eight model presets before release or after model-selection changes. |
+| Publish / release gate | `pnpm run release:check` ([Release gate](#release-gate)) | Local gate, offline collection proof, live ChatGPT preset proof, and the required Crabbox platform matrix pass in order. |
+| Brand artwork (`assets/*.html`) | `pnpm run render:assets`, then `pnpm run render:assets --check` ([Brand artwork](#brand-artwork)) | Re-renders `assets/banner.png` and `assets/og.png` from `assets/*.html` and verifies dimensions and same-machine byte equality. |
 
 ## What each check covers
 
@@ -29,24 +29,24 @@ Use these details to decide whether a check exercises the code path you modified
 
 ### Local gate
 
-`npm run verify:oracle` (`npm test` is an alias) runs ten checks in order on Node `>=22.19.0`:
+After `pnpm install --frozen-lockfile`, `pnpm run verify:oracle` (`pnpm test` is an alias) runs ten checks in order on Node `>=22.19.0`:
 
-1. `npm run check:oracle-extension`: checks script and extension syntax (`npm run check:syntax`) and bundles `extensions/oracle/index.ts` with `esbuild`.
-2. `npm run check:platform-smoke`: runs invariant checks for the local Crabbox cross-platform smoke runner ([Platform smoke](PLATFORM_SMOKE.md)) without launching containers or VMs.
-3. `npm run test:oracle-helpers`: runs unit tests across `scripts/oracle-*.test.mjs`, `scripts/oracle-*.test.ts`, and `extensions/oracle/**/*.test.mjs`, including the [native `pi` status and read smoke](#native-pi-status-and-read-smoke).
-4. `npm run test:site`: checks that every asset a site page references is deployed after `.github/workflows/pages.yml` stages brand assets, that staged-asset source changes trigger site redeployment, that `og:image` dimensions (`og:image:width` and `og:image:height`) match `assets/og.png` (`og.png`), and that sitemap, `robots.txt`, and canonical links agree on the site's pages.
-5. `npm run test:docs`: checks that every relative Markdown link, image path, heading fragment, and GitHub link into this repository from the documentation or site resolves, and that published pages carry no maintainer workstation host names, real home directories, or numeric process ids.
-6. `npm run typecheck`: typechecks the extension TypeScript project (`tsconfig.extension.json`).
-7. `npm run typecheck:worker-helpers`: typechecks the shared and worker helper modules and their declarations (`tsconfig.worker-helpers.json`).
-8. `npm run typecheck:worker-runtime`: typechecks the worker runtime (`tsconfig.worker-runtime.json`).
-9. `npm run sanity:oracle`: runs the isolated sanity harness across config, locks, queueing, worker behavior, tool schemas, security negatives, retained source-only behavior pins, and the `README.md` preset table contract ([Sanity harness contracts](#sanity-harness-contracts)).
-10. `npm run pack:check`: runs `npm pack --dry-run` to verify the published package file list.
+1. `pnpm run check:oracle-extension`: checks script and extension syntax (`pnpm run check:syntax`) and bundles `extensions/oracle/index.ts` with `esbuild`.
+2. `pnpm run check:platform-smoke`: runs invariant checks for the local Crabbox cross-platform smoke runner ([Platform smoke](PLATFORM_SMOKE.md)) without launching containers or VMs.
+3. `pnpm run test:oracle-helpers`: runs unit tests across `scripts/oracle-*.test.mjs`, `scripts/oracle-*.test.ts`, and `extensions/oracle/**/*.test.mjs`, including the [native `pi` status and read smoke](#native-pi-status-and-read-smoke).
+4. `pnpm run test:site`: checks that every asset a site page references is deployed after `.github/workflows/pages.yml` stages brand assets, that staged-asset source changes trigger site redeployment, that `og:image` dimensions (`og:image:width` and `og:image:height`) match `assets/og.png` (`og.png`), and that sitemap, `robots.txt`, and canonical links agree on the site's pages.
+5. `pnpm run test:docs`: checks that every relative Markdown link, image path, heading fragment, and GitHub link into this repository from the documentation or site resolves, and that published pages carry no maintainer workstation host names, real home directories, or numeric process ids.
+6. `pnpm run typecheck`: typechecks the extension TypeScript project (`tsconfig.extension.json`).
+7. `pnpm run typecheck:worker-helpers`: typechecks the shared and worker helper modules and their declarations (`tsconfig.worker-helpers.json`).
+8. `pnpm run typecheck:worker-runtime`: typechecks the worker runtime (`tsconfig.worker-runtime.json`).
+9. `pnpm run sanity:oracle`: runs the isolated sanity harness across config, locks, queueing, worker behavior, tool schemas, security negatives, retained source-only behavior pins, and the `README.md` preset table contract ([Sanity harness contracts](#sanity-harness-contracts)).
+10. `pnpm run pack:check`: runs `npm pack --dry-run` to verify the published package file list.
 
 Hosted CI runs only this local gate, on Node 24: `.github/workflows/ci.yml` on `main` and on pull requests, and `.github/workflows/release.yml` on the release tag before publishing ([Publishing](RELEASE.md#publishing)).
 
 ### Native `pi` status and read smoke
 
-`node --test scripts/oracle-native.test.mjs` is included in `npm run test:oracle-helpers` and requires no provider credentials, network access, or dependency-baseline upgrade:
+`node --test scripts/oracle-native.test.mjs` is included in `pnpm run test:oracle-helpers` and requires no provider credentials, network access, or dependency-baseline upgrade:
 
 - The locally installed `pi` loads this package in an isolated persisted JSON-mode session with separate `HOME`, agent, jobs, and state directories, and any `fetch` call fails the test.
 - Empty-project `/oracle-status` produces one successful display-marked `oracle-command-output` response without creating a browser job.
@@ -57,7 +57,7 @@ This check does not qualify TUI rendering, print-mode output, or live ChatGPT DO
 
 ### Collection proof
 
-`npm run proof:capture` launches an owned headless Chrome or Chromium instance (auto-detected, or selected with `CHROME_BIN`) against a loopback fixture server, with no account or external network:
+`pnpm run proof:capture` launches an owned headless Chrome or Chromium instance (auto-detected, or selected with `CHROME_BIN`) against a loopback fixture server, with no account or external network:
 
 - Delayed composer hydration and restored-draft replacement for both the `#prompt-textarea` editor and the labeled `Ask ChatGPT` textbox, plus timeout without insertion when the replacement stays non-editable.
 - Exact code payload capture, nested `<pre>` deduplication, and message-identity binding (`data-message-id` and `data-chatgpt-selection-message-id`) across shifted positional indices.
@@ -73,27 +73,27 @@ This check does not qualify TUI rendering, print-mode output, or live ChatGPT DO
 
 Use the fast platform checks before launching Crabbox targets, and run the target suites when a change touches archive packing, process cleanup, runtime or browser profile handling, package metadata, or the Crabbox harness:
 
-- `npm run verify:oracle:platform` runs `check:oracle-extension`, `check:platform-smoke`, `sanity:oracle:platform`, and `pack:check` locally without containers or SSH leases; run `npm run check:platform-smoke` or `npm run sanity:oracle:platform` individually for tighter iteration.
-- `npm run smoke:platform:doctor` followed by `node scripts/platform-smoke.mjs run --target <target> --suite <suite>` validates the affected target (`macos` or `ubuntu`) and suite (`platform-build` or `real-extension`), and `npm run smoke:platform:all` runs doctor plus both suites across `macos` and `ubuntu` on Node 24+. As configured, `--target windows-native` is rejected; see [Source of truth and targets](PLATFORM_SMOKE.md#source-of-truth-and-targets).
-- `npm run smoke:real:source` loads `extensions/oracle/index.ts` directly for inner-loop source debugging and does not substitute for packed-install proof or the [isolated `pi` session smoke](#isolated-pi-session-smoke). See [Platform smoke](PLATFORM_SMOKE.md) for target setup, switches, and artifacts.
+- `pnpm run verify:oracle:platform` runs `check:oracle-extension`, `check:platform-smoke`, `sanity:oracle:platform`, and `pack:check` locally without containers or SSH leases; run `pnpm run check:platform-smoke` or `pnpm run sanity:oracle:platform` individually for tighter iteration.
+- `pnpm run smoke:platform:doctor` followed by `node scripts/platform-smoke.mjs run --target <target> --suite <suite>` validates the affected target (`macos` or `ubuntu`) and suite (`platform-build` or `real-extension`), and `pnpm run smoke:platform:all` runs doctor plus both suites across `macos` and `ubuntu` on Node 24+. As configured, `--target windows-native` is rejected; see [Source of truth and targets](PLATFORM_SMOKE.md#source-of-truth-and-targets).
+- `pnpm run smoke:real:source` loads `extensions/oracle/index.ts` directly for inner-loop source debugging and does not substitute for packed-install proof or the [isolated `pi` session smoke](#isolated-pi-session-smoke). See [Platform smoke](PLATFORM_SMOKE.md) for target setup, switches, and artifacts.
 
 ### ChatGPT preset proof
 
-Run `npm run release:proof:chatgpt-presets:run` to submit live loaded-extension jobs for the eight model presets (`deep_research` is excluded because each run consumes a Deep Research task) and write `.artifacts/chatgpt-preset-proof/latest.json`.
+Run `pnpm run release:proof:chatgpt-presets:run` to submit live loaded-extension jobs for the eight model presets (`deep_research` is excluded because each run consumes a Deep Research task) and write `.artifacts/chatgpt-preset-proof/latest.json`.
 
-Run `npm run release:proof:chatgpt-presets` to validate that file against persisted `job.json`, worker log, and response files before every release and for any change touching ChatGPT model selection or composer UI; see [ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof).
+Run `pnpm run release:proof:chatgpt-presets` to validate that file against persisted `job.json`, worker log, and response files before every release and for any change touching ChatGPT model selection or composer UI; see [ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof).
 
 ### Release gate
 
-`npm run release:check` (also run by `prepublishOnly` on a local `npm publish`) executes `npm run verify:oracle`, `npm run proof:capture`, `npm run release:proof:chatgpt-presets`, and `npm run smoke:platform:all`, in that order. It must pass on the release commit before pushing the `v*` tag that triggers trusted publishing; see [Release gate](RELEASE.md#release-gate) and [Publishing](RELEASE.md#publishing).
+`pnpm run release:check` (also run by `prepublishOnly` on a local `npm publish`) executes `pnpm run verify:oracle`, `pnpm run proof:capture`, `pnpm run release:proof:chatgpt-presets`, and `pnpm run smoke:platform:all`, in that order. It must pass on the release commit before pushing the `v*` tag that triggers trusted publishing; see [Release gate](RELEASE.md#release-gate) and [Publishing](RELEASE.md#publishing).
 
 ### Brand artwork
 
-After editing `assets/*.html` or `assets/brand.css`, run `npm run render:assets` to re-render `assets/banner.png` and `assets/og.png`, then `npm run render:assets -- --check` to verify dimensions and same-machine byte equality without writing. See [Regeneration](BRANDING.md#regeneration) for Chrome discovery, target selection, and webfont network requirements.
+After editing `assets/*.html` or `assets/brand.css`, run `pnpm run render:assets` to re-render `assets/banner.png` and `assets/og.png`, then `pnpm run render:assets --check` to verify dimensions and same-machine byte equality without writing. See [Regeneration](BRANDING.md#regeneration) for Chrome discovery, target selection, and webfont network requirements.
 
 ## Sanity harness contracts
 
-`npm run sanity:oracle` (`scripts/oracle-sanity.ts` and `scripts/oracle-sanity-poller-suite.ts`) enforces these harness and repository contracts in an isolated state and jobs root:
+`pnpm run sanity:oracle` (`scripts/oracle-sanity.ts` and `scripts/oracle-sanity-poller-suite.ts`) enforces these harness and repository contracts in an isolated state and jobs root:
 
 - `scripts/oracle-sanity-support.ts` is the shared fixture module for the main sanity entrypoint and poller suite: job fixtures assert `extensionProvenance` and use `transitionOracleJobPhase` lifecycle transitions, completed fixtures write `response.md` and a lifecycle event, and `shellQuote` POSIX shell quoting is verified by round-trip.
 - `testOracleToolSchemas` checks the five registered TypeBox schemas, GBNF-safe non-blank patterns (`^.*[^ \t\r\n].*$`, with no `\S`), preset label aliases, and `chatGptConversationId` conversation identifiers directly, separately from source-text checks.
@@ -104,7 +104,7 @@ After editing `assets/*.html` or `assets/brand.css`, run `npm run render:assets`
 
 ## Isolated `pi` session smoke
 
-Use this repeatable pre-commit workflow for code changes when you need end-to-end host evidence beyond `npm test`. It validates four behaviors:
+Use this repeatable pre-commit workflow for code changes when you need end-to-end host evidence beyond `pnpm test`. It validates four behaviors:
 
 - Isolated `pi` or `omp` sessions load the local extension source directly.
 - Whole-repo `oracle_submit` archive creation excludes local tool state by default.
@@ -135,7 +135,7 @@ env PI_CODING_AGENT_DIR="$TEST1_AGENT" PI_ORACLE_JOBS_DIR="$TEST1_JOBS" PI_TELEM
 
 Three details govern print mode: print mode waits indefinitely on an open piped stdin (`readPipedInput`), so close stdin with `< /dev/null`; `oracle_submit` refuses `--no-session`, so keep a persisted `--session-dir`; and the isolated `PI_CODING_AGENT_DIR` carries no model configuration, so copy a `models.yml` for the chosen model into it (a zero-cost local model works).
 
-`npm run release:proof:chatgpt-presets:run` automates that print-mode route with an isolated `PI_ORACLE_STATE_DIR` for the release preset proof.
+`pnpm run release:proof:chatgpt-presets:run` automates that print-mode route with an isolated `PI_ORACLE_STATE_DIR` for the release preset proof.
 
 The local extension intercepts TUI `/oracle` and `/oracle-followup` before prompt-template expansion, re-injects the compact slash request as the visible user message for prompt-history and up-arrow recall, and reads the in-repo prompt files as hidden dispatch instructions, so do not pass `--prompt-template` for normal local-extension validation. In print, JSON, and RPC modes, the extension contributes the prompt templates itself.
 
@@ -283,7 +283,7 @@ rm -rf "$TEST_ROOT"
 
 Before committing code changes, keep evidence for:
 
-- `npm run verify:oracle` (`npm test`) passing;
+- `pnpm run verify:oracle` (`pnpm test`) passing;
 - isolated `pi` session validation using this workflow;
 - any agent feedback gathered during the isolated run if it exposed clunky or unclear behavior.
 

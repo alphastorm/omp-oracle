@@ -1,0 +1,9 @@
+minimumReleaseAge: 2880
+minimumReleaseAgeExclude:
+  - '@earendil-works/*'
+
+allowBuilds:
+  '@google/genai': false
+  esbuild: false
+  fsevents: false
+  protobufjs: false

@@ -3,7 +3,7 @@
 //   canonical brand assets; an asset change redeploys the site; the social preview names a real PNG of
 //   the size the page declares; the sitemap, robots.txt, and canonical links agree on the site's pages.
 // Scope: Static checks of site/, assets/, and .github/workflows/pages.yml; no network, no browser.
-// Usage: npm run test:site (part of npm run verify:oracle).
+// Usage: pnpm run test:site (part of pnpm run verify:oracle).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, posix, relative, sep } from "node:path";

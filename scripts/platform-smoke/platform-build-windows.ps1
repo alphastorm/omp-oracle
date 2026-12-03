@@ -37,10 +37,11 @@ if ($NodeMajor -ge $NodeValidationMajor) { $NODE_VERSION_EXIT = 0 } else { $NODE
 Write-Output "PLATFORM_NODE_VERSION=$NodeVersion"
 Write-Output "PLATFORM_NODE_VERSION_EXIT=$NODE_VERSION_EXIT"
 
-Write-Output "=== npm ci ==="
-& npm.cmd ci *>&1
+$PnpmSpec = (Get-Content -LiteralPath "package.json" -Raw | ConvertFrom-Json).packageManager
+Write-Output "=== pnpm install --frozen-lockfile ==="
+& npx.cmd --yes --ignore-scripts $PnpmSpec install --frozen-lockfile *>&1
 $CI_EXIT = Exit-CodeFromLastCommand
-Write-Output "PLATFORM_NPM_CI_EXIT=$CI_EXIT"
+Write-Output "PLATFORM_DEV_INSTALL_EXIT=$CI_EXIT"
 
 Write-Output "=== platform dependencies ==="
 $DEPS_EXIT = 0
@@ -62,11 +63,11 @@ $PreviousAgentBrowserPath = $env:AGENT_BROWSER_PATH
 $PreviousSanityProgress = $env:PI_ORACLE_SANITY_PROGRESS
 $env:AGENT_BROWSER_PATH = $AgentBrowserPath
 $env:PI_ORACLE_SANITY_PROGRESS = "1"
-& npm.cmd run verify:oracle:platform *>&1
+& npx.cmd --yes --ignore-scripts $PnpmSpec run verify:oracle:platform *>&1
 $TEST_EXIT = Exit-CodeFromLastCommand
 if ($null -eq $PreviousAgentBrowserPath) { Remove-Item Env:\AGENT_BROWSER_PATH -ErrorAction SilentlyContinue } else { $env:AGENT_BROWSER_PATH = $PreviousAgentBrowserPath }
 if ($null -eq $PreviousSanityProgress) { Remove-Item Env:\PI_ORACLE_SANITY_PROGRESS -ErrorAction SilentlyContinue } else { $env:PI_ORACLE_SANITY_PROGRESS = $PreviousSanityProgress }
-Write-Output "PLATFORM_NPM_TEST_EXIT=$TEST_EXIT"
+Write-Output "PLATFORM_VERIFICATION_EXIT=$TEST_EXIT"
 
 Write-Output "=== npm pack ==="
 $NpmPackErr = Join-Path $PackDir "npm-pack.stderr.txt"
