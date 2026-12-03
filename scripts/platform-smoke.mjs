@@ -40,10 +40,10 @@ ${supportedTargets.map((target) => `  node scripts/platform-smoke.mjs run --targ
 ${supportedSuites.map((suite) => `  node scripts/platform-smoke.mjs run --target ${supportedTargets.join(",")} --suite ${suite}`).join("\n")}
 
 Canonical workflows:
-  Everyday local iteration: npm run verify:oracle
-  Platform-sensitive changes: npm run smoke:platform:doctor, then focused run --target <target> --suite <suite>
-  Platform matrix proof: npm run smoke:platform:all
-  Full release gate: npm run release:check
+  Everyday local iteration: pnpm run verify:oracle
+  Platform-sensitive changes: pnpm run smoke:platform:doctor, then focused run --target <target> --suite <suite>
+  Platform matrix proof: pnpm run smoke:platform:all
+  Full release gate: pnpm run release:check
 
 Environment:
   PLATFORM_SMOKE_CRABBOX         Reusable Crabbox binary override (defaults to PATH)

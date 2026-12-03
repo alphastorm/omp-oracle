@@ -4,7 +4,7 @@
 //   standard library (no globs, no symlink following), run `node --check` on each, and fail on the first
 //   syntax error naming the file.
 // Scope: Syntax only. Type errors belong to the tsc projects; behavior belongs to the test suites.
-// Usage: npm run check:syntax (part of npm run check:oracle-extension and both verify gates).
+// Usage: pnpm run check:syntax (part of pnpm run check:oracle-extension and both verify gates).
 // Invariants/Assumptions: A file that does not parse fails the gate; a run that discovers nothing is a
 //   configuration error, not a pass.
 import { spawnSync } from "node:child_process";

@@ -5,7 +5,7 @@
 //   it without writing.
 // Scope: Artwork maintenance only; neither the extension nor the local gate runs this. It needs Chrome
 //   and network access for the artwork webfonts that assets/brand.css imports.
-// Usage: npm run render:assets [-- [banner|og ...] [--check] [--chrome <path>]]
+// Usage: pnpm run render:assets [banner|og ...] [--check] [--chrome <path>]
 // Invariants/Assumptions: A committed PNG is replaced only by a complete render at the expected
 //   dimensions. Byte-identical output is expected only from the Chrome build and fonts that produced
 //   the committed PNG, so --check is a same-machine staleness check, not a cross-platform one.
@@ -74,7 +74,7 @@ function render(chrome, name, check) {
     }
     if (check) {
       if (!existsSync(destination) || !readFileSync(destination).equals(rendered)) {
-        throw new Error(`${name}: assets/${name}.png does not match assets/${name}.html; run npm run render:assets`);
+        throw new Error(`${name}: assets/${name}.png does not match assets/${name}.html; run pnpm run render:assets`);
       }
     } else {
       copyFileSync(output, destination);

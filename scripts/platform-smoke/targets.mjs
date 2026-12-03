@@ -10,6 +10,11 @@ import { runAssertions } from "./assertions.mjs";
 import { createSuiteDir, scanArtifacts, scanForSecrets, writeCommand, writeExitCode, writeManifest, writeSummary } from "./artifacts.mjs";
 import { runOnLease, stopLease, warmupLease } from "./crabbox-runner.mjs";
 
+const posixPnpmBootstrap = [
+  `PNPM_SPEC="$(node -p 'require("./package.json").packageManager')"`,
+  'pnpm() { npx --yes --ignore-scripts "$PNPM_SPEC" "$@"; }',
+];
+
 function makeRunId() {
   return `run-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
@@ -96,21 +101,23 @@ export function buildRealExtensionCommand(targetName = "ubuntu", config = {}) {
       `$env:PI_ORACLE_REAL_TEST_MODEL = ${powershellSingleQuote(model)}`,
       `$env:PI_ORACLE_REAL_TEST_MODEL_AGENT = ${powershellSingleQuote(useModelAgent ? "1" : "")}`,
       "$env:PI_ORACLE_REAL_TEST_TIMEOUT_MS = '360000'",
-      "if (-not (Test-Path -LiteralPath 'node_modules')) { npm.cmd ci; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }",
-      "npm.cmd run smoke:real:doctor",
+      "$PnpmSpec = (Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json).packageManager",
+      "if (-not (Test-Path -LiteralPath 'node_modules\\.modules.yaml')) { npx.cmd --yes --ignore-scripts $PnpmSpec install --frozen-lockfile; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE } }",
+      "npx.cmd --yes --ignore-scripts $PnpmSpec run smoke:real:doctor",
       "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
-      "npm.cmd run smoke:real:packed",
+      "npx.cmd --yes --ignore-scripts $PnpmSpec run smoke:real:packed",
       "exit $LASTEXITCODE",
     ].join("; ");
   }
   return [
-    "set -o pipefail",
+    "set -eo pipefail",
     `export PI_ORACLE_REAL_TEST_PROVIDER=${shellQuote(provider)}`,
     `export PI_ORACLE_REAL_TEST_MODEL=${shellQuote(model)}`,
     `export PI_ORACLE_REAL_TEST_MODEL_AGENT=${shellQuote(useModelAgent ? "1" : "")}`,
-    'if [ ! -d node_modules ]; then npm ci; fi',
-    "npm run smoke:real:doctor",
-    "npm run smoke:real:packed",
+    ...posixPnpmBootstrap,
+    'if [ ! -f node_modules/.modules.yaml ]; then pnpm install --frozen-lockfile; fi',
+    "pnpm run smoke:real:doctor",
+    "pnpm run smoke:real:packed",
   ].join("\n");
 }
 
@@ -141,10 +148,11 @@ export function buildPlatformBuildCommand(targetName = "ubuntu", packageName = "
   lines.push(`if [ "$NODE_MAJOR" -ge ${nodeValidationMajor} ]; then NODE_VERSION_EXIT=0; else NODE_VERSION_EXIT=1; fi`);
   lines.push('echo "PLATFORM_NODE_VERSION_EXIT=$NODE_VERSION_EXIT"');
   lines.push("");
-  lines.push('echo "=== npm ci ==="');
-  lines.push('npm ci 2>&1');
+  lines.push(...posixPnpmBootstrap);
+  lines.push('echo "=== pnpm install --frozen-lockfile ==="');
+  lines.push('pnpm install --frozen-lockfile 2>&1');
   lines.push('CI_EXIT=$?');
-  lines.push('echo "PLATFORM_NPM_CI_EXIT=$CI_EXIT"');
+  lines.push('echo "PLATFORM_DEV_INSTALL_EXIT=$CI_EXIT"');
   lines.push("");
   lines.push('echo "=== platform dependencies ==="');
   lines.push('DEPS_EXIT=0');
@@ -164,9 +172,9 @@ export function buildPlatformBuildCommand(targetName = "ubuntu", packageName = "
   lines.push('if [ -n "$AGENT_BROWSER_BIN" ]; then echo "$AGENT_BROWSER_BIN"; fi');
   lines.push("");
   lines.push('echo "=== platform verification ==="');
-  lines.push('AGENT_BROWSER_PATH="$AGENT_BROWSER_BIN" npm run verify:oracle:platform 2>&1');
+  lines.push('AGENT_BROWSER_PATH="$AGENT_BROWSER_BIN" pnpm run verify:oracle:platform 2>&1');
   lines.push('TEST_EXIT=$?');
-  lines.push('echo "PLATFORM_NPM_TEST_EXIT=$TEST_EXIT"');
+  lines.push('echo "PLATFORM_VERIFICATION_EXIT=$TEST_EXIT"');
   lines.push("");
   lines.push('echo "=== npm pack ==="');
   lines.push('PACK_TARBALL=$(npm pack --silent 2>"$PACK_DIR/npm-pack.stderr.txt")');
@@ -277,9 +285,9 @@ export async function runTargetSuite(config, targetName, suiteName, leaseSession
       { id: "build-exit-zero", fn: () => result.code === 0, error: `exit ${result.code}` },
       { id: "build-marker", fn: () => stdout.includes("PLATFORM_BUILD_OK") },
       { id: "node-version", fn: () => nodeMajor >= (config.nodeValidationMajor ?? 24) },
-      { id: "npm-ci", fn: () => /PLATFORM_NPM_CI_EXIT=0/.test(stdout) },
+      { id: "development-install", fn: () => /PLATFORM_DEV_INSTALL_EXIT=0/.test(stdout) },
       { id: "platform-dependencies", fn: () => /PLATFORM_DEPS_EXIT=0/.test(stdout) },
-      { id: "platform-verification", fn: () => /PLATFORM_NPM_TEST_EXIT=0/.test(stdout) },
+      { id: "platform-verification", fn: () => /PLATFORM_VERIFICATION_EXIT=0/.test(stdout) },
       { id: "npm-pack", fn: () => /PLATFORM_NPM_PACK_EXIT=0/.test(stdout) && /PLATFORM_PACKED_TARBALL=\S+/.test(stdout) },
       { id: "fixture-workspace", fn: () => /PLATFORM_FIXTURE_EXIT=0/.test(stdout) },
       { id: "packed-node-install", fn: () => /PLATFORM_PACKED_NODE_INSTALL_EXIT=0/.test(stdout) },

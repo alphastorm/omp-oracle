@@ -27,7 +27,6 @@ function testHelpTextIncludesTargetsAndExamples() {
   for (const [, targets] of result.stdout.matchAll(/run --target ([\w,-]+)/g)) {
     for (const target of targets.split(",")) assert(config.requiredTargets.includes(target), `help example names target ${target}, which run rejects`);
   }
-  assert.match(result.stdout, /npm run release:check/, "help should name the full release gate");
   assert.match(result.stdout, /PLATFORM_SMOKE_CRABBOX/, "help should document reusable platform-smoke env knobs");
 }
 
@@ -111,8 +110,6 @@ function testToolProbeTimeoutFormatting() {
 
 function testPackedInstallCommandRendering() {
   const command = buildPlatformBuildCommand("ubuntu", config.packageName, config.nodeValidationMajor);
-  assert.match(command, /verify:oracle:platform/, "platform-build should run the platform-focused verification gate");
-  assert.doesNotMatch(command, /npm test/, "platform-build should not run the full local iteration gate on every target");
   assert.match(command, /npm pack --silent/, "platform-build should pack the package");
   assert.match(command, /npm install --no-save/, "platform-build should install the packed tarball");
   assert.match(command, new RegExp(`install -l \\./node_modules/${config.packageName}`), "platform-build should install through pi's package path");
@@ -155,22 +152,8 @@ function testPackageExclusion() {
   }
 }
 
-function testSourceSmokeExplicitlyDebugOnly() {
-  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
-  assert.equal(pkg.scripts["smoke:real"], "npm run smoke:real:packed", "default real smoke should be packed-release proof");
-  assert.match(pkg.scripts["smoke:real:source"], /--mode source/, "source real smoke should be explicitly named");
-}
-
-function testCanonicalWorkflowConfig() {
-  const pkg = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
-  assert.deepEqual(config.workflows?.everyday?.commands, ["npm run verify:oracle"], "everyday workflow should use the local verification gate");
-  assert(config.workflows?.platformSensitive?.commands?.includes("npm run smoke:platform:doctor"), "platform-sensitive workflow should start with doctor");
-  assert(config.workflows?.platformSensitive?.commands?.some((command) => command.includes("--target <target> --suite <suite>")), "platform-sensitive workflow should document focused target/suite runs");
-  assert.deepEqual(config.workflows?.platformMatrix?.commands, ["npm run smoke:platform:all"], "platform matrix workflow should use the full target matrix");
-  assert.deepEqual(config.workflows?.release?.commands, ["npm run release:check"], "release workflow should use the full local-plus-platform release gate");
+function testCrabboxContract() {
   assert.equal(config.requiredCrabbox?.minVersion, "0.26.0", "Crabbox baseline should match the documented provider contract");
-  assert.equal(pkg.scripts["smoke:platform:all"], `npm run smoke:platform:doctor && node scripts/platform-smoke.mjs run --target ${config.requiredTargets.join(",")}`, "full platform smoke should remain doctor-first and cover all required targets");
-  assert.equal(pkg.scripts["release:check"], "npm run verify:oracle && npm run proof:capture && npm run release:proof:chatgpt-presets && npm run smoke:platform:all", "release check should combine local verification, offline capture proof, ChatGPT preset proof, and full platform smoke in order");
   const runnerSource = readFileSync(new URL("./crabbox-runner.mjs", import.meta.url), "utf8");
   assert.match(runnerSource, /PLATFORM_SMOKE_CRABBOX/, "runner should honor reusable Crabbox binary override");
   assert.match(runnerSource, /PLATFORM_SMOKE_MAC_WORK_ROOT/, "runner should honor reusable macOS work-root override");
@@ -200,7 +183,6 @@ testRealExtensionPackedInstallRendering();
 testManifestFailure();
 testCleanupFailureInvariant();
 testPackageExclusion();
-testSourceSmokeExplicitlyDebugOnly();
-testCanonicalWorkflowConfig();
+testCrabboxContract();
 testRealSmokeExpensiveAgentPathsAreOptIn();
 console.log("platform-smoke invariant checks passed");

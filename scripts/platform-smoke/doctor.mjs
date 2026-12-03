@@ -108,10 +108,10 @@ export function formatToolProbeFailure({ status, signal, stdout, stderr, error }
 
 function runTargetToolProbe(cbox, targetName, config) {
   const required = targetName === "windows-native"
-    ? ["node", "npm", "git", "tar", "zstd", "agent-browser"]
-    : ["node", "npm", "git", "tar", "rsync", "zstd", "agent-browser"];
+    ? ["node", "npm", "npx", "git", "tar", "zstd", "agent-browser"]
+    : ["node", "npm", "npx", "git", "tar", "rsync", "zstd", "agent-browser"];
   const command = targetName === "windows-native"
-    ? `cmd.exe /c "where node && where npm && where git && where tar && where zstd && where agent-browser && zstd --version && agent-browser --version && echo tools-ok"`
+    ? `cmd.exe /c "where node && where npm && where npx && where git && where tar && where zstd && where agent-browser && zstd --version && agent-browser --version && echo tools-ok"`
     : `missing=""; for tool in ${required.join(" ")}; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done; if [ -n "$missing" ]; then echo "missing=$missing"; exit 1; fi; zstd --version >/dev/null && agent-browser --version >/dev/null && echo tools-ok`;
   const baseArgs = targetBaseArgs(targetName, config);
   if (targetName === "macos") baseArgs.push("--reclaim");
@@ -256,8 +256,8 @@ export async function runDoctor(config) {
   console.log(`\n=== Results: ${failures} failure(s) ===`);
   if (failures > 0) {
     process.exitCode = 1;
-    console.log("Fix the failures above before running npm run smoke:platform:all.");
+    console.log("Fix the failures above before running pnpm run smoke:platform:all.");
   } else {
-    console.log("Ready for npm run smoke:platform:all.");
+    console.log("Ready for pnpm run smoke:platform:all.");
   }
 }

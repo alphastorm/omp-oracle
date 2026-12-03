@@ -3,7 +3,7 @@
 // Responsibilities: One marker-prompt job per canonical preset, sequentially, from an isolated agent/jobs/state root;
 //   wait for completion; write .artifacts/chatgpt-preset-proof/latest.json; run the release checker on it.
 // Scope: Maintainer release tooling. Consumes the maintainer's ChatGPT account through the operator's own ChatGPT transport.
-// Usage: PI_ORACLE_PROOF_MODEL=<omp model id> PI_ORACLE_PROOF_MODELS_YML=<models.yml> npm run release:proof:chatgpt-presets:run [-- [--dry-run] preset ...]
+// Usage: PI_ORACLE_PROOF_MODEL=<omp model id> PI_ORACLE_PROOF_MODELS_YML=<models.yml> pnpm run release:proof:chatgpt-presets:run [--dry-run] [preset ...]
 // Invariants/Assumptions: The canonical preset list and the proof contract belong to scripts/oracle-chatgpt-preset-proof.mjs;
 //   this runner only produces jobs and the proof file that checker validates. Every job runs from the current checkout's
 //   extension source (`--no-extensions -e`), never from an installed package. The transport decides which ChatGPT

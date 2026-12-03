@@ -2,7 +2,7 @@
 // Purpose: Run local regression checks for the pi oracle extension.
 // Responsibilities: Exercise config, locking, queueing, worker, tool schema, and documentation contracts without remote CI.
 // Scope: Sanity-test orchestration only; production behavior remains in extensions/oracle and prompts/docs.
-// Usage: Invoked by npm run sanity:oracle through scripts/oracle-sanity-runner.mjs.
+// Usage: Invoked by pnpm run sanity:oracle through scripts/oracle-sanity-runner.mjs.
 // Invariants/Assumptions: Tests run from the repository root with local development dependencies installed.
 import { createCipheriv, createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
@@ -345,7 +345,7 @@ function assertIsolatedSanityEnvironment(): void {
   if (!jobsEnv || !stateEnv || jobsDir === "/tmp" || stateDir === "/tmp/pi-oracle-state") {
     throw new Error(
       "Refusing to run oracle sanity checks without isolated PI_ORACLE_STATE_DIR and PI_ORACLE_JOBS_DIR. " +
-      "Use `npm run sanity:oracle` so scripts/oracle-sanity-runner.mjs creates private temp dirs.",
+      "Use `pnpm run sanity:oracle` so scripts/oracle-sanity-runner.mjs creates private temp dirs.",
     );
   }
 }

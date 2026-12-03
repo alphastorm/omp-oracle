@@ -6,7 +6,7 @@
 //   directory, or a process id (the release ledger records evidence, not where it was produced).
 // Scope: Static checks of README.md, CONTRIBUTING.md, SECURITY.md, CHANGELOG.md, docs/*.md, site/index.html, and
 //   site/llms.txt against the working tree; no network.
-// Usage: npm run test:docs (part of npm run verify:oracle).
+// Usage: pnpm run test:docs (part of pnpm run verify:oracle).
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";

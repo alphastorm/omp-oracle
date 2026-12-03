@@ -4,20 +4,20 @@ Follow this guide to take a code or documentation change in OMP Oracle from a lo
 
 ## Before you start
 
-You need Node.js `22.19.0` or newer (`engines.node` in `package.json`; hosted CI runs the gate on Node 24), and `tar` and `zstd` on `PATH`.
+You need Node.js `22.19.0` or newer (`engines.node` in `package.json`; hosted CI runs the gate on Node 24), the [pnpm](https://pnpm.io/installation) version pinned by `packageManager` in `package.json`, and `tar` and `zstd` on `PATH`. Keep npm available for `npm pack` and consumer installs.
 
 1. Check open issues and pull requests, and keep your change scoped to one problem.
 2. Read [Architecture](docs/ARCHITECTURE.md) and [Upstream](docs/UPSTREAM.md) to see whether the change belongs in this Oh My Pi (OMP) fork or in upstream [`fitchmultz/pi-oracle`](https://github.com/fitchmultz/pi-oracle). Fixes that are not specific to Oh My Pi may belong upstream.
 3. Install dependencies from the lockfile:
 
    ```bash
-   npm ci
+   pnpm install --frozen-lockfile
    ```
 
 4. Run the local gate before and after your change. It passes when the command exits `0`:
 
    ```bash
-   npm run verify:oracle
+   pnpm run verify:oracle
    ```
 
 ## What a change needs
@@ -26,13 +26,13 @@ Run the commands for every surface your pull request touches and include the res
 
 | Change type | Commands | Guide |
 | --- | --- | --- |
-| Documentation | `npm run verify:oracle` | [Local gate](docs/TEST_PLAN.md#local-gate) |
-| Runtime or extension code | `npm run verify:oracle`, `pi --approve --no-extensions -e ./extensions/oracle/index.ts` | [Isolated `pi` session smoke](docs/TEST_PLAN.md#isolated-pi-session-smoke) |
-| Platform-sensitive code, package metadata, or Crabbox | `npm run verify:oracle`, `npm run smoke:platform:doctor`, `node scripts/platform-smoke.mjs run --target <target> --suite <suite>` | [Platform smoke](docs/PLATFORM_SMOKE.md) |
-| Model selection or ChatGPT UI | `npm run verify:oracle`, `npm run release:proof:chatgpt-presets:run`, `npm run release:proof:chatgpt-presets` | [ChatGPT preset proof](docs/RELEASE.md#chatgpt-preset-proof) |
-| Brand artwork (`assets/*.html`, `assets/brand.css`) | `npm run render:assets`, `npm run render:assets -- --check`, `npm run verify:oracle` | [Branding](docs/BRANDING.md) |
+| Documentation | `pnpm run verify:oracle` | [Local gate](docs/TEST_PLAN.md#local-gate) |
+| Runtime or extension code | `pnpm run verify:oracle`, `pi --approve --no-extensions -e ./extensions/oracle/index.ts` | [Isolated `pi` session smoke](docs/TEST_PLAN.md#isolated-pi-session-smoke) |
+| Platform-sensitive code, package metadata, or Crabbox | `pnpm run verify:oracle`, `pnpm run smoke:platform:doctor`, `node scripts/platform-smoke.mjs run --target <target> --suite <suite>` | [Platform smoke](docs/PLATFORM_SMOKE.md) |
+| Model selection or ChatGPT UI | `pnpm run verify:oracle`, `pnpm run release:proof:chatgpt-presets:run`, `pnpm run release:proof:chatgpt-presets` | [ChatGPT preset proof](docs/RELEASE.md#chatgpt-preset-proof) |
+| Brand artwork (`assets/*.html`, `assets/brand.css`) | `pnpm run render:assets`, `pnpm run render:assets --check`, `pnpm run verify:oracle` | [Branding](docs/BRANDING.md) |
 
-[Which check to run](docs/TEST_PLAN.md#which-check-to-run) lists every check, and [Local gate](docs/TEST_PLAN.md#local-gate) lists what `npm run verify:oracle` (`npm test` is an alias) runs. Checks beyond the local gate need more tools: `pi` or `omp`, `agent-browser`, Chrome, Crabbox, or a signed-in ChatGPT session. Each linked guide says which.
+[Which check to run](docs/TEST_PLAN.md#which-check-to-run) lists every check, and [Local gate](docs/TEST_PLAN.md#local-gate) lists what `pnpm run verify:oracle` (`pnpm test` is an alias) runs. Checks beyond the local gate need more tools: `pi` or `omp`, `agent-browser`, Chrome, Crabbox, or a signed-in ChatGPT session. Each linked guide says which.
 
 Typechecking compiles three projects directly: `tsconfig.extension.json`, `tsconfig.worker-helpers.json`, and `tsconfig.worker-runtime.json`. The root `tsconfig.json` sets `"files": []` and references those three files so editors and language servers check each file with its own project's compiler options.
 
@@ -48,7 +48,7 @@ Documentation follows code. When you change a command, tool, config key, limit, 
 
 Two checks in the local gate cover documentation:
 
-- `npm run test:docs` (`scripts/docs-links.test.mjs`) fails when a relative link, heading fragment, or link into this repository does not resolve, or when a page names a maintainer host, a real home directory, or a process id. When you rename a section, keep the old link working with `<a id="old-slug"></a>` directly above the heading.
+- `pnpm run test:docs` (`scripts/docs-links.test.mjs`) fails when a relative link, heading fragment, or link into this repository does not resolve, or when a page names a maintainer host, a real home directory, or a process id. When you rename a section, keep the old link working with `<a id="old-slug"></a>` directly above the heading.
 - `scripts/oracle-sanity.ts` fails unless `README.md` lists every preset id (in backticks) and every preset label from `ORACLE_SUBMIT_PRESETS` in `extensions/oracle/lib/config.ts`.
 
 Dated records:
@@ -86,7 +86,7 @@ Write commit messages and pull request titles in [Conventional Commits](https://
 
 ## Releases
 
-Before tagging a release, maintainers run `npm run release:check` locally across the local gate, the offline capture proof, the live ChatGPT preset proof, and the Crabbox platform matrix. Pushing a `vX.Y.Z` tag on `main` publishes the tarball to npm from GitHub Actions through OIDC trusted publishing; see [Release](docs/RELEASE.md) for the release sequence, [publishing](docs/RELEASE.md#publishing), and the [release ledger](docs/RELEASE.md#evidence-ledger).
+Before tagging a release, maintainers run `pnpm run release:check` locally across the local gate, the offline capture proof, the live ChatGPT preset proof, and the Crabbox platform matrix. Pushing a `vX.Y.Z` tag on `main` publishes the tarball to npm from GitHub Actions through OIDC trusted publishing; see [Release](docs/RELEASE.md) for the release sequence, [publishing](docs/RELEASE.md#publishing), and the [release ledger](docs/RELEASE.md#evidence-ledger).
 
 ## Security
 

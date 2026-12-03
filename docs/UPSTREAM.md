@@ -11,7 +11,7 @@ The fork keeps upstream history, everyday user and agent entry points, on-disk s
 - **Git history.** The fork branched from upstream `main` at the `upstream-compat-20260918` merge and retains every upstream commit.
 - **User and agent contracts.** `/oracle`, `/oracle-followup`, `/oracle-auth`, `/oracle-read`, `/oracle-status`, `/oracle-cancel`, and `/oracle-clean`; `oracle_preflight`, `oracle_auth`, `oracle_submit`, `oracle_read`, and `oracle_cancel`; and the `/oracle` and `/oracle-followup` prompt templates.
 - **Runtime and state identifiers.** The job directory layout under `${PI_ORACLE_JOBS_DIR:-/tmp}/oracle-<job-id>/`, the `PI_ORACLE_*` environment variables, `/tmp/pi-oracle-state`, and the `pi-oracle-auth-*` diagnostics directories under the system temporary directory, so existing configurations and saved jobs keep working across the package rename.
-- **Validation harness.** `npm run verify:oracle`, `npm run sanity:oracle` in [Test plan](TEST_PLAN.md#what-each-check-covers), the [Crabbox suites](PLATFORM_SMOKE.md), and `npm run release:proof:chatgpt-presets` in [ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof).
+- **Validation harness.** `pnpm run verify:oracle`, `pnpm run sanity:oracle` in [Test plan](TEST_PLAN.md#what-each-check-covers), the [Crabbox suites](PLATFORM_SMOKE.md), and `pnpm run release:proof:chatgpt-presets` in [ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof).
 - **License and authorship.** MIT license; Mitch Fultz is credited as a contributor in `package.json` and `README.md`.
 
 ## What the fork changes
@@ -28,8 +28,8 @@ OMP Oracle extends upstream with opt-in shared-Chrome transports, Oh My Pi host 
 - **Fast compression probes for whole-repo archives.** Uses fast compression probes between exact boundary builds when pruning oversized whole-repo `.` archives in `extensions/oracle/lib/archive.ts` (see [Archive size probes](ARCHITECTURE.md#archive-size-probes)).
 - **`agent-browser` `0.41.2` driver contract and prompt stdin transport.** Requires `agent-browser` `0.41.2` or newer, bounds driver commands (`agent_browser_timeout`), sends ChatGPT prompts over `batch` stdin with normalized length and SHA-256 checks before send, sets `AGENT_BROWSER_NO_WEBMCP=1` and `AGENT_BROWSER_NO_VERSION_CHECK=1`, closes only listed sessions, and removes `.config` and `.target` sidecars after `agent-browser session list` confirms absence.
 - **Secret scrubbing and local path ownership checks.** Scrubs every `SWEET_COOKIE_*_SAFE_STORAGE_PASSWORD` variable by pattern before spawning browser, helper, or archive subprocesses, ignores symlinked, foreign-owned, or group/world-writable job directories and `job.json` files on POSIX, and refuses symlinked or foreign-owned `PI_ORACLE_STATE_DIR` roots.
-- **CI, proofs, brand assets, and trusted publishing.** Runs the GitHub Actions local gate in `.github/workflows/ci.yml`, offline real-Chromium capture proof via `npm run proof:capture`, macOS and Ubuntu [Crabbox requirement](PLATFORM_SMOKE.md), GitHub Pages site and [brand assets](BRANDING.md), and OpenID Connect (OIDC) npm trusted publishing with provenance attestations in `.github/workflows/release.yml`.
-- **Documentation.** Organized by reader role across `README.md` and `docs/`, verified by `npm run test:docs`.
+- **CI, proofs, brand assets, and trusted publishing.** Runs the GitHub Actions local gate in `.github/workflows/ci.yml`, offline real-Chromium capture proof via `pnpm run proof:capture`, macOS and Ubuntu [Crabbox requirement](PLATFORM_SMOKE.md), GitHub Pages site and [brand assets](BRANDING.md), and OpenID Connect (OIDC) npm trusted publishing with provenance attestations in `.github/workflows/release.yml`.
+- **Documentation.** Organized by reader role across `README.md` and `docs/`, verified by `pnpm run test:docs`.
 
 Per-release changes are recorded in [Changelog](../CHANGELOG.md).
 
@@ -39,7 +39,7 @@ A fresh clone has no remote for [`fitchmultz/pi-oracle`](https://github.com/fitc
 
 1. Merge upstream `main` with an explicit merge commit, never a rebase. Port the runtime and test changes the fork shares, and keep what the fork owns ([What the fork changes](#what-the-fork-changes)).
 2. Record the sync at the top of [Sync record](#sync-record): the merge date, the upstream commit with its date and `pi-oracle` version, what was adopted, and what was reviewed and not adopted, with the reason.
-3. Run `npm run verify:oracle`. A merge that touches archive packing, process cleanup, runtime or browser profile handling, package metadata, or the Crabbox harness also requires the platform runs in [Platform smoke](PLATFORM_SMOKE.md).
+3. Run `pnpm run verify:oracle`. A merge that touches archive packing, process cleanup, runtime or browser profile handling, package metadata, or the Crabbox harness also requires the platform runs in [Platform smoke](PLATFORM_SMOKE.md).
 4. Land the merge commit on `main` by fast-forward, so `main` keeps the upstream commit as a parent.
 
 Sync rules:
