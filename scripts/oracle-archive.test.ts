@@ -378,10 +378,13 @@ test("a named file link's zstd archive force-kills a compressor that ignores SIG
   await symlink("notes.md", join(cwd, "link.md"));
   const pidFile = join(root, "zstd-pid");
   const fakeZstd = join(root, "zstd");
+  // Readiness is published only after the SIGTERM handler is installed and a partial archive exists.
   await writeFile(fakeZstd, `#!${process.execPath}
-require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+const { writeFileSync } = require("node:fs");
 process.on("SIGTERM", () => {});
 process.stdin.resume();
+writeFileSync(process.argv[process.argv.indexOf("-o") + 1], "partial archive");
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 setInterval(() => {}, 1000);
 `, { mode: 0o700 });
   const old = process.env.PI_ORACLE_TEST_ZSTD_BIN;
