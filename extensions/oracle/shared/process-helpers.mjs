@@ -6,7 +6,7 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, isAbsolute, join, resolve } from "node:path";
 import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-helpers.mjs";
@@ -137,13 +137,16 @@ export function resolveAgentBrowserBinary(env = process.env) {
   ) || "agent-browser";
 }
 
-/** Resolve exactly as agent-browser v0.45.0's get_socket_dir, including namespaces.
+/** Resolve as agent-browser v0.45.0's get_socket_dir does for the environment agentBrowserSpawnOptions
+ * gives it, including namespaces. That environment withholds relative directories, so they are ignored here.
  * @param {NodeJS.ProcessEnv} [env]
  * @param {{ platform?: string; homedir?: () => string; tmpdir?: () => string }} [options]
  */
 export function resolveAgentBrowserSocketDir(env = process.env, options = {}) {
   const home = (options.homedir || homedir)();
-  const base = env.AGENT_BROWSER_SOCKET_DIR || (env.XDG_RUNTIME_DIR ? join(env.XDG_RUNTIME_DIR, "agent-browser")
+  const absolute = (/** @type {string | undefined} */ value) => value && isAbsolute(value) ? value : undefined;
+  const runtimeDir = absolute(env.XDG_RUNTIME_DIR);
+  const base = absolute(env.AGENT_BROWSER_SOCKET_DIR) || (runtimeDir ? join(runtimeDir, "agent-browser")
     : home ? join(home, ".agent-browser") : join((options.tmpdir || tmpdir)(), "agent-browser"));
   // Rust sanitizes each character before lowercasing; retain that order for Unicode.
   let namespace = "";

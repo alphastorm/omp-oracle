@@ -269,13 +269,14 @@ test("an aborted Git listing does not fall back to archiving ignored files", asy
   }), (reason) => reason === error);
 });
 
-test("keystores and env credentials are excluded while env templates in any case survive", async (t) => {
+test("file-name exclusions ignore letter case while env templates in any case survive", async (t) => {
   const { cwd, git, put, expand } = await projectFixture(t);
   git(cwd, "init", "-q");
-  for (const file of ["a.jks", "b.keystore", ".ENV", ".Env.Local", ".env.defaults", ".ENV.EXAMPLE", "legacy.KEY"]) await put(file);
+  for (const file of ["a.jks", "b.keystore", "SAMPLE.JKS", "login.keychain-db", "Legacy.Keychain", "legacy.KEY", "ID_RSA", ".NPMRC",
+    ".ENV", ".Env.Local", ".env.defaults", ".ENV.EXAMPLE", "notes.md"]) await put(file);
   git(cwd, "add", "-f", ".");
-  assert.deepEqual(await expand(cwd, ["."]), [".ENV.EXAMPLE", ".env.defaults", "legacy.KEY"]);
-  assert.deepEqual(await expand(cwd, ["a.jks", ".Env.Local"]), [".Env.Local", "a.jks"]);
+  assert.deepEqual(await expand(cwd, ["."]), [".ENV.EXAMPLE", ".env.defaults", "notes.md"]);
+  assert.deepEqual(await expand(cwd, ["a.jks", ".Env.Local", "SAMPLE.JKS"]), [".Env.Local", "SAMPLE.JKS", "a.jks"]);
 });
 
 test("Grok's compressed upload ceiling uses decimal megabytes", async () => {
@@ -341,4 +342,78 @@ test("replacing a named directory link during packing rejects the archive", { sk
   const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
   await assert.rejects(createArchiveForTesting(cwd, ["alias"], join(root, "fixture.tar.gz"), { archiveFormat: "tar.gz" }),
     /Archive input symlink changed during archiving: alias/);
+});
+
+test("archive tar never inherits TAR_OPTIONS", { skip: process.platform === "win32" }, async (t) => {
+  const { cwd, root, put } = await projectFixture(t);
+  await put("kept.txt");
+  const seen = join(root, "tar-env.json");
+  const wrapper = join(root, "record-env-then-tar");
+  await writeFile(wrapper, `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(seen)}, JSON.stringify({ options: process.env.TAR_OPTIONS ?? null }));\nprocess.exit(require("node:child_process").spawnSync("tar", process.argv.slice(2), { stdio: "inherit" }).status ?? 1);\n`, { mode: 0o700 });
+  const old = { PI_ORACLE_TEST_TAR_BIN: process.env.PI_ORACLE_TEST_TAR_BIN, TAR_OPTIONS: process.env.TAR_OPTIONS };
+  Object.assign(process.env, { PI_ORACLE_TEST_TAR_BIN: wrapper, TAR_OPTIONS: "--dereference" });
+  t.after(() => {
+    for (const [key, value] of Object.entries(old)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  });
+  const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
+  await createArchiveForTesting(cwd, ["kept.txt"], join(root, "fixture.tar.gz"), { archiveFormat: "tar.gz" });
+  assert.deepEqual(JSON.parse(await readFile(seen, "utf8")), { options: null });
+});
+
+test("a repository at the home directory never selects files for a project below it", async (t) => {
+  const { cwd, root, put, git, expand } = await projectFixture(t);
+  // A dotfiles-style home repository that ignores everything would otherwise empty the selection.
+  git(root, "init", "-q");
+  await writeFile(join(root, ".gitignore"), "*\n");
+  await put("notes.md");
+  const old = process.env.HOME;
+  process.env.HOME = root;
+  t.after(() => { if (old === undefined) delete process.env.HOME; else process.env.HOME = old; });
+  assert.deepEqual(await expand(cwd, ["."]), ["notes.md"]);
+});
+
+test("a named file link's zstd archive force-kills a compressor that ignores SIGTERM", { skip: process.platform === "win32", timeout: 8_000 }, async (t) => {
+  const { cwd, root, put } = await projectFixture(t);
+  await put("notes.md", "notes\n");
+  await symlink("notes.md", join(cwd, "link.md"));
+  const pidFile = join(root, "zstd-pid");
+  const fakeZstd = join(root, "zstd");
+  await writeFile(fakeZstd, `#!${process.execPath}
+require("node:fs").writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+process.on("SIGTERM", () => {});
+process.stdin.resume();
+setInterval(() => {}, 1000);
+`, { mode: 0o700 });
+  const old = process.env.PI_ORACLE_TEST_ZSTD_BIN;
+  process.env.PI_ORACLE_TEST_ZSTD_BIN = fakeZstd;
+  t.after(() => { if (old === undefined) delete process.env.PI_ORACLE_TEST_ZSTD_BIN; else process.env.PI_ORACLE_TEST_ZSTD_BIN = old; });
+  const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
+  const archive = join(root, "context.tar.zst");
+  const controller = new AbortController();
+  const rejected = assert.rejects(createArchiveForTesting(cwd, ["link.md"], archive, { signal: controller.signal, archiveFormat: "tar.zst" }),
+    { name: "AbortError" });
+  void rejected.catch(() => undefined);
+  let pid = 0;
+  try {
+    for (let i = 0; i < 200 && !pid; i++) {
+      pid = Number(await readFile(pidFile, "utf8").catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return "";
+      }));
+      if (!pid) await sleep(10);
+    }
+    assert.ok(pid, "the compressor must have started");
+    controller.abort();
+    await rejected;
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    pid = 0;
+    await assert.rejects(stat(archive), { code: "ENOENT" });
+  } finally {
+    controller.abort();
+    if (pid) {
+      try { process.kill(pid, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    await rejected;
+  }
 });

@@ -3067,6 +3067,25 @@ async function testQueuedPromotionPersistsCleanupWarningsOnTeardownFailure(confi
   await cleanupJob(queuedId);
 }
 
+async function testQueuedPromotionFailureRemovesArchive(config: OracleConfig): Promise<void> {
+  await resetOracleStateDir();
+  const queuedId = await createJobForTest(config, process.cwd(), "/tmp/oracle-sanity-session-queue-archive.jsonl", { initialState: "queued" });
+  const archivePath = readJob(queuedId)?.archivePath;
+  assert(archivePath && await stat(archivePath).then(() => true, () => false), "queued jobs should keep their archive until promotion");
+  await promoteQueuedJobsWithinAdmissionLock({
+    workerPath: "/tmp/fake-oracle-worker.mjs",
+    source: "oracle-sanity-queue-archive-removal",
+    spawnWorkerFn: async () => {
+      throw new Error("simulated spawn failure");
+    },
+  });
+  const failedJob = readJob(queuedId);
+  assert(failedJob?.status === "failed", "a promotion failure should fail the queued job");
+  assert(!await stat(archivePath).then(() => true, () => false), "a queued job that failed promotion never uploads, so its archive should be removed");
+  await releaseRuntimeLease(failedJob?.runtimeId);
+  await cleanupJob(queuedId);
+}
+
 async function testQueuedPromotionKillsWorkerWhenMetadataWriteFails(config: OracleConfig): Promise<void> {
   await resetOracleStateDir();
   const cwd = process.cwd();
@@ -6307,6 +6326,7 @@ async function main() {
   await testCancelToolAndCommandMessagesAreTruthful(config);
   await testCancelFailureDoesNotPromoteQueuedJobs(config);
   await testQueuedPromotionPersistsCleanupWarningsOnTeardownFailure(config);
+  await testQueuedPromotionFailureRemovesArchive(config);
   await testQueuedPromotionKillsWorkerWhenMetadataWriteFails(config);
   await testQueuedPromotionToleratesWorkerStateAdvance(config);
   await testQueuedPromotionReusesSameJobConversationLease(config);

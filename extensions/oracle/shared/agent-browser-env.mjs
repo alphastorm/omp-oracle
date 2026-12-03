@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-helpers.mjs";
 import { getOracleStateDir } from "./state-path-helpers.mjs";
@@ -57,6 +57,9 @@ export function agentBrowserSpawnOptions(baseEnv = process.env) {
   for (const key of Object.keys(env)) {
     if (key.toUpperCase().startsWith("AGENT_BROWSER_") && !allowedEnv.has(key)) delete env[key];
   }
+  // The driver runs from the private directory, so a relative socket directory would name a different
+  // place for it than for Oracle's own sidecar cleanup (resolveAgentBrowserSocketDir ignores them too).
+  for (const key of ["AGENT_BROWSER_SOCKET_DIR", "XDG_RUNTIME_DIR"]) if (env[key] && !isAbsolute(env[key])) delete env[key];
   env.AGENT_BROWSER_CONFIG = trustedConfig(join(home, ".agent-browser", "config.json"), cwd);
   env.AGENT_BROWSER_NO_WEBMCP = "1";
   env.AGENT_BROWSER_NO_VERSION_CHECK = "1";

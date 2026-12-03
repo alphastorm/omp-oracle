@@ -26,6 +26,8 @@ test("socket directory follows the driver override, XDG, home, temp and namespac
   assert.equal(helpers.resolveAgentBrowserSocketDir({ AGENT_BROWSER_NAMESPACE: " --Agent__ " }, dirs), "/home/operator/.agent-browser/namespaces/agent/run");
   // v0.41.2 applies XDG on Windows as well.
   assert.equal(helpers.resolveAgentBrowserSocketDir({ XDG_RUNTIME_DIR: "/xdg" }, { ...dirs, platform: "win32" }), "/xdg/agent-browser");
+  // agentBrowserSpawnOptions withholds relative directories from the driver, whose working directory differs.
+  assert.equal(helpers.resolveAgentBrowserSocketDir({ AGENT_BROWSER_SOCKET_DIR: "sockets", XDG_RUNTIME_DIR: "run" }, dirs), "/home/operator/.agent-browser");
 });
 
 test("close removes only an absent session's sidecars and supplies private env defaults", { skip: process.platform === "win32" }, async () => {
