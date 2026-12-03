@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -281,4 +281,64 @@ test("keystores and env credentials are excluded while env templates in any case
 test("Grok's compressed upload ceiling uses decimal megabytes", async () => {
   const { resolveOracleProviderArchivePlan } = await import("../extensions/oracle/lib/provider-capabilities.ts");
   assert.equal(resolveOracleProviderArchivePlan("grok").maxArchiveBytes, 150_000_000);
+});
+
+test("named relative and absolute file links extract as regular files containing their target", { skip: process.platform === "win32" }, async (t) => {
+  const { cwd, root, git, put } = await projectFixture(t);
+  git(cwd, "init", "-q");
+  await put("pkg/notes.md", "the requested notes\n");
+  await put("pkg/name\\with-backslash", "literal name");
+  await symlink("pkg/notes.md", join(cwd, "relative.md"));
+  await symlink(join(cwd, "pkg/notes.md"), join(cwd, "absolute.md"));
+  const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
+  const archive = join(root, "context.tar.gz");
+  const extracted = join(root, "extracted");
+  await mkdir(extracted);
+  await createArchiveForTesting(cwd, ["relative.md", "absolute.md", "pkg/name\\with-backslash"], archive, { archiveFormat: "tar.gz" });
+  execFileSync("tar", ["-xf", archive, "-C", extracted]);
+  for (const file of ["absolute.md", "relative.md"]) {
+    assert.ok((await lstat(join(extracted, file))).isFile());
+    assert.equal(await readFile(join(extracted, file), "utf8"), "the requested notes\n");
+  }
+  assert.equal(await readFile(join(extracted, "pkg/name\\with-backslash"), "utf8"), "literal name");
+});
+
+test("named directory links expand under their own name without dereferencing inner links", { skip: process.platform === "win32" }, async (t) => {
+  const { cwd, root, git, put } = await projectFixture(t);
+  git(cwd, "init", "-q");
+  await put("pkg/.gitignore", "private.txt\n");
+  await put("pkg/notes.md", "notes");
+  await put("pkg/private.txt");
+  await put("pkg/.env.local");
+  await symlink("private.txt", join(cwd, "pkg/inner"));
+  await symlink("pkg", join(cwd, "alias"));
+  const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
+  for (const selection of [["alias"], [".", "alias"]]) {
+    const archive = join(root, "dir.tar.gz");
+    const extracted = join(root, `extracted-${selection.length}`);
+    await mkdir(extracted);
+    const { includedEntries } = await createArchiveForTesting(cwd, selection, archive, { archiveFormat: "tar.gz" });
+    assert.deepEqual(includedEntries.filter((p) => p === "alias" || p.startsWith("alias/")), ["alias/.gitignore", "alias/inner", "alias/notes.md"]);
+    execFileSync("tar", ["-xf", archive, "-C", extracted]);
+    assert.ok((await lstat(join(extracted, "alias"))).isDirectory());
+    assert.equal(await readFile(join(extracted, "alias/notes.md"), "utf8"), "notes");
+    assert.equal(await readlink(join(extracted, "alias/inner")), "private.txt");
+    await assert.rejects(lstat(join(extracted, "alias/private.txt")), { code: "ENOENT" });
+  }
+});
+
+test("replacing a named directory link during packing rejects the archive", { skip: process.platform === "win32" }, async (t) => {
+  const { cwd, root, put } = await projectFixture(t);
+  await put("first/notes.md", "first");
+  await put("second/notes.md", "second");
+  const link = join(cwd, "alias");
+  await symlink("first", link);
+  const wrapper = join(root, "retarget-then-tar");
+  await writeFile(wrapper, `#!${process.execPath}\nconst fs = require("node:fs"); const link = ${JSON.stringify(link)};\nfs.unlinkSync(link); fs.symlinkSync("second", link);\nprocess.exit(require("node:child_process").spawnSync("tar", process.argv.slice(2), { stdio: "inherit" }).status ?? 1);\n`, { mode: 0o700 });
+  const old = process.env.PI_ORACLE_TEST_TAR_BIN;
+  process.env.PI_ORACLE_TEST_TAR_BIN = wrapper;
+  t.after(() => { if (old === undefined) delete process.env.PI_ORACLE_TEST_TAR_BIN; else process.env.PI_ORACLE_TEST_TAR_BIN = old; });
+  const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
+  await assert.rejects(createArchiveForTesting(cwd, ["alias"], join(root, "fixture.tar.gz"), { archiveFormat: "tar.gz" }),
+    /Archive input symlink changed during archiving: alias/);
 });

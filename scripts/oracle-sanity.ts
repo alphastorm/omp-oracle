@@ -4042,10 +4042,10 @@ async function testArchiveDefaultExclusions(): Promise<void> {
     assert(explicitNestedDotSecretsEntries.includes("apps/api/.secrets/token.txt"), "explicitly requested nested dot-secrets directories should be preserved");
 
     const explicitCoverageSymlinkEntries = await resolveExpandedArchiveEntries(fixtureDir, ["coverage"]);
-    assert(explicitCoverageSymlinkEntries.length === 1 && explicitCoverageSymlinkEntries[0] === "coverage", "explicitly requested excluded-directory symlinks should be preserved as explicit paths");
+    assert(explicitCoverageSymlinkEntries.includes("coverage/build/keeper.ts"), "explicitly requested excluded-directory symlinks should include target files under their named path");
 
     const explicitNodeModulesSymlinkEntries = await resolveExpandedArchiveEntries(fixtureDir, ["linked/node_modules"]);
-    assert(explicitNodeModulesSymlinkEntries.length === 1 && explicitNodeModulesSymlinkEntries[0] === "linked/node_modules", "explicitly requested nested excluded-directory symlinks should be preserved as explicit paths");
+    assert(explicitNodeModulesSymlinkEntries.includes("linked/node_modules/regular.ts"), "explicitly requested nested excluded-directory symlinks should include target files under their named path");
 
     await mkdir(join(excludedOnlyDir, "build"), { recursive: true });
     await writeFile(join(excludedOnlyDir, "build", "only.js"), "console.log('only');\n");

@@ -13,6 +13,7 @@ history is kept below the divider.
 ### Changed
 
 - the ChatGPT preset proof and Oracle prompts support Oh My Pi's default tool commands as well as direct tool calls
+- explicitly named in-project symlinks include the target file or directory contents under the selected name
 - cap compressed Grok archives at 150 MB (150,000,000 bytes)
 - directory archives skip `.jks` and `.keystore` files and recognize `.env` credentials and templates in any letter case, including the `.env.defaults` template
 - directory archive inputs now respect Git ignore rules, including in nested checkouts and initialized submodules; name an ignored path explicitly to include it
