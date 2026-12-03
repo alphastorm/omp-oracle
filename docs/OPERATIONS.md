@@ -8,7 +8,7 @@ Companion guides: [Get started](../README.md#get-started) · [Documentation inde
 
 Before running `/oracle-auth` or `/oracle`, confirm that your machine and host session (one running agent session) meet these runtime prerequisites:
 
-- `agent-browser` `0.41.2` or newer is required on every transport.
+- `agent-browser` `0.45.0` or newer is required on every transport.
 - `tar` on `PATH` is required to build the context archive (the compressed copy of selected project files that a job uploads).
 - `zstd` on `PATH` is required when the provider (ChatGPT or Grok) is ChatGPT, which uploads `.tar.zst` archives (`250 MiB` upload ceiling); Grok uploads `.tar.gz` archives (`200 MiB` upload ceiling) and needs no `zstd`.
 - `cp` on `PATH` (or `PI_ORACLE_CP_PATH`) is required on macOS when isolated-seed jobs clone profiles with `apfs-clone`.
@@ -19,7 +19,7 @@ Check your `agent-browser` version, and upgrade if preflight reports an older re
 
 ```bash
 agent-browser --version
-npm install -g agent-browser@latest
+npm install -g agent-browser@0.45.0
 brew upgrade agent-browser
 ```
 
@@ -454,7 +454,7 @@ Match what you see to the first action and recovery section below, or look up a 
 | `Oracle requires a persisted pi session` | Restart `omp` or `pi` without `--no-session` | [Persisted session required](#you-see-oracle-requires-a-persisted-pi-session) |
 | Job finished on disk but no wake-up arrived | Run `/oracle-status` and `/oracle-read <job-id>` | [No wake-up arrived](#a-job-finished-but-no-wake-up-arrived) |
 | `/oracle-clean` refuses a completed job | Wait until `Retry after ...`, then rerun `/oracle-clean` | [`/oracle-clean` grace](#oracle-clean-refuses-a-terminal-job-right-after-completion) |
-| `agent-browser`, `tar`, `zstd`, or `cp` is missing or too old | Install or upgrade the binary (`agent-browser >= 0.41.2`) | [Missing or old dependency](#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing) |
+| `agent-browser`, `tar`, `zstd`, or `cp` is missing or too old | Install or upgrade the binary (`agent-browser >= 0.45.0`) | [Missing or old dependency](#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing) |
 | `/oracle-auth` reads the wrong browser profile | Set `auth.chromeProfile` or `auth.chromeCookiePath` in agent `oracle.json` | [Wrong browser profile](#auto-detection-picked-the-wrong-browser-profile) |
 | Deep Research fails with `deep_research_*` | Check `errorCode`, `chatUrl`, and `prompt-send-state` before retrying | [Deep Research failed](#a-deep-research-job-failed) |
 | Completed job reads `collection-status: partial` or `failed` | Run `oracle_read({ jobId, action: "recollect" })`; do not resubmit | [Partial or failed collection](#a-completed-job-reads-collection-status-partial-or-failed) |
@@ -530,16 +530,16 @@ Wake-ups are best-effort messages sent at most three times (`0 s`, `15 s`, and `
 
 ### A local dependency like `agent-browser`, `tar`, or `zstd` is missing
 
-Preflight and worker startup check required CLI binaries (`local_dependency_missing`) and enforce `agent-browser` `0.41.2` or newer (`agent_browser_unsupported` in the worker):
+Preflight and worker startup check required CLI binaries (`local_dependency_missing`) and enforce `agent-browser` `0.45.0` or newer (`agent_browser_unsupported` in the worker):
 
 ```text
-Oracle prerequisite agent-browser is too old: found X.Y.Z at <path>, need 0.41.2 or newer. Upgrade agent-browser (npm install -g agent-browser@latest or brew upgrade agent-browser) and retry.
+Oracle prerequisite agent-browser is too old: found X.Y.Z at <path>, need 0.45.0 or newer. Upgrade agent-browser (npm install -g agent-browser@0.45.0 or brew upgrade agent-browser) and retry.
 ```
 
 If `--version` cannot be parsed, preflight reports `agent-browser version could not be determined` with the same floor.
 
 1. Install any missing binary (`agent-browser`, `tar`, `zstd` for ChatGPT, or `cp` on macOS `apfs-clone`) on `PATH`, or point `AGENT_BROWSER_PATH` / `PI_ORACLE_CP_PATH` at it.
-2. Run `<path> --version` on the selected `agent-browser` binary and upgrade that exact installation (`npm install -g agent-browser@latest` or `brew upgrade agent-browser`; when `AGENT_BROWSER_PATH` is set, upgrade that path rather than another copy on `PATH`).
+2. Run `<path> --version` on the selected `agent-browser` binary and upgrade that exact installation (`npm install -g agent-browser@0.45.0` or `brew upgrade agent-browser`; when `AGENT_BROWSER_PATH` is set, upgrade that path rather than another copy on `PATH`).
 3. Rerun your command; readiness caches `agent-browser` checks by resolved path, modification time, and file size, so an upgraded binary is picked up automatically.
 
 ### Auto-detection picked the wrong browser profile
@@ -575,7 +575,7 @@ Failed jobs record `promptSendState` in `job.json` (`prompt-send-state` in `orac
 
 ### A driver command timed out
 
-`errorCode: agent_browser_timeout` means one bounded `agent-browser` command exceeded its deadline, distinct from the 3-minute stale-heartbeat check (which fails an active job when its worker stops updating `heartbeatAt` for 3 minutes) and from `agent_browser_unsupported` (raised at worker startup when `agent-browser` is older than `0.41.2`).
+`errorCode: agent_browser_timeout` means one bounded `agent-browser` command exceeded its deadline, distinct from the 3-minute stale-heartbeat check (which fails an active job when its worker stops updating `heartbeatAt` for 3 minutes) and from `agent_browser_unsupported` (raised at worker startup when `agent-browser` is older than `0.45.0`).
 
 Default driver commands time out at 60 seconds (`PI_ORACLE_AGENT_BROWSER_TIMEOUT_MS`, clamped to 5000–150000 ms), `open` at `90 s`, `connect` at `30 s`, `batch` prompt insertion at `120 s`, status and diagnostics at `15 s`, and artifact downloads at `90 s` (`105 s` for in-page byte capture).
 
@@ -653,7 +653,7 @@ Failed tool calls return `details.error.code`, and failed worker runs (marked `W
 | `submit_aborted` | The caller cancelled before the job queued or a worker started | Nothing is running for this request; resubmit only if still wanted |
 | `<tool>_failed` | Uncaught tool error (`oracle_submit_failed`, `oracle_read_failed`, etc.) | Read `details.error.message`, fix the reported cause, and retry |
 | `agent_browser_timeout` | Worker: `agent-browser` command exceeded its timeout | Check `prompt-send-state` before retrying ([Driver command timed out](#a-driver-command-timed-out)) |
-| `agent_browser_unsupported` | Worker: `agent-browser` older than `0.41.2` or unreadable | Upgrade `agent-browser` to `0.41.2`+ and retry ([Missing dependency](#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing)) |
+| `agent_browser_unsupported` | Worker: `agent-browser` older than `0.45.0` or unreadable | Upgrade `agent-browser` to `0.45.0`+ and retry ([Missing dependency](#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing)) |
 | `managed_browser_changed` | Worker: another browser replaced managed Chrome on its port | Resubmit to reopen the managed profile ([Managed browser](#managed-chatgpt-browser-dedicated-account)) |
 | `deep_research_toggle_not_found` | Worker: `Add files and more` menu or Deep Research pill failed | Confirm Deep Research access on a standard chat ([Deep Research failed](#a-deep-research-job-failed)) |
 | `deep_research_clarification_requested` | Worker: model replied with text instead of starting research | Restate prompt with explicit assumptions and resubmit ([Deep Research failed](#a-deep-research-job-failed)) |

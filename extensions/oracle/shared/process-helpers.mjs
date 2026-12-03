@@ -137,7 +137,7 @@ export function resolveAgentBrowserBinary(env = process.env) {
   ) || "agent-browser";
 }
 
-/** Resolve exactly as agent-browser v0.41.2's get_socket_dir, including namespaces.
+/** Resolve exactly as agent-browser v0.45.0's get_socket_dir, including namespaces.
  * @param {NodeJS.ProcessEnv} [env]
  * @param {{ platform?: string; homedir?: () => string; tmpdir?: () => string }} [options]
  */

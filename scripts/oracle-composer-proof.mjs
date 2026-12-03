@@ -10,9 +10,9 @@ import ts from 'typescript';
 import { sleep } from '../extensions/oracle/shared/time-helpers.mjs';
 import { agentBrowserSpawnOptions } from '../extensions/oracle/shared/agent-browser-env.mjs';
 import { resolveAgentBrowserBinary } from '../extensions/oracle/shared/process-helpers.mjs';
-import { AGENT_BROWSER_TIMEOUTS, batchInvocation, parseEvalResult } from '../extensions/oracle/worker/agent-browser-helpers.mjs';
+import { AGENT_BROWSER_TIMEOUTS, batchInvocation, fillCommand, parseEvalResult } from '../extensions/oracle/worker/agent-browser-helpers.mjs';
 import { composerTextDigest, composerTextDigestExpression } from '../extensions/oracle/worker/chatgpt-ui-helpers.mjs';
-import { parseSnapshotEntries } from '../extensions/oracle/worker/artifact-heuristics.mjs';
+import { parseSnapshotEntries, stripSnapshotHints } from '../extensions/oracle/worker/artifact-heuristics.mjs';
 import { CHATGPT_ADD_FILES_LABEL, CHATGPT_COMPOSER_EDITOR_SELECTOR, CHATGPT_DEEP_RESEARCH_MENTION_SELECTOR, isChatGptComposerEntry, isDeepResearchMenuEntry, snapshotHasDeepResearchPill } from '../extensions/oracle/worker/chatgpt-ui-helpers.mjs';
 
 const researchTool = process.argv.includes('--research-tool');
@@ -41,11 +41,11 @@ const agentBrowser = async (_job, ...args) => {
 };
 const api = new Function('agentBrowser', 'parseSnapshotEntries', 'isGrokJob', 'CHATGPT_LABELS', 'CHATGPT_COMPOSER_EDITOR_SELECTOR',
   'CHATGPT_DEEP_RESEARCH_MENTION_SELECTOR', 'isChatGptComposerEntry', 'isDeepResearchMenuEntry', 'snapshotHasDeepResearchPill', 'log',
-  'sleep', 'parseEvalResult', 'AGENT_BROWSER_TIMEOUTS', 'batchInvocation', 'composerTextDigest', 'composerTextDigestExpression', 'withHeartbeatWhile',
+  'sleep', 'parseEvalResult', 'AGENT_BROWSER_TIMEOUTS', 'batchInvocation', 'fillCommand', 'stripSnapshotHints', 'composerTextDigest', 'composerTextDigestExpression', 'withHeartbeatWhile',
   declarations.map(n => n.getText(tree)).join('\n') + '\nreturn {setComposerText, deepResearchToolSelected, enableDeepResearch, snapshotText, evalPage, toJsonScript};')(
   agentBrowser, parseSnapshotEntries, () => false, { addFiles: CHATGPT_ADD_FILES_LABEL }, CHATGPT_COMPOSER_EDITOR_SELECTOR,
   CHATGPT_DEEP_RESEARCH_MENTION_SELECTOR, isChatGptComposerEntry, isDeepResearchMenuEntry, snapshotHasDeepResearchPill, async message => console.log(JSON.stringify({ event: message })),
-  sleep, parseEvalResult, AGENT_BROWSER_TIMEOUTS, batchInvocation, composerTextDigest, composerTextDigestExpression, async task => task(),
+  sleep, parseEvalResult, AGENT_BROWSER_TIMEOUTS, batchInvocation, fillCommand, stripSnapshotHints, composerTextDigest, composerTextDigestExpression, async task => task(),
 );
 const evaluate = body => api.evalPage({}, api.toJsonScript(body));
 // The composer of either shell: the earlier `#prompt-textarea` editor or the current labeled textbox.

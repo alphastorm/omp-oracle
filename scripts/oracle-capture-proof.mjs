@@ -14,11 +14,11 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import * as lifecycle from '../extensions/oracle/shared/job-lifecycle-helpers.mjs';
 import { withLock } from '../extensions/oracle/worker/state-locks.mjs';
-import { AgentBrowserTimeoutError, AGENT_BROWSER_TIMEOUTS, batchInvocation } from '../extensions/oracle/worker/agent-browser-helpers.mjs';
+import { AgentBrowserTimeoutError, AGENT_BROWSER_TIMEOUTS, batchInvocation, fillCommand } from '../extensions/oracle/worker/agent-browser-helpers.mjs';
 import { composerTextDigest, composerTextDigestExpression } from '../extensions/oracle/worker/chatgpt-ui-helpers.mjs';
 import { detectCompletionFailure, throwIfProviderTransientError } from '../extensions/oracle/worker/provider-page-signals.mjs';
 import { RelayCdpClient } from '../extensions/oracle/shared/relay-cdp-client.mjs';
-import { usesSharedBrowser } from '../extensions/oracle/shared/managed-browser-helpers.mjs';
+import { sharedBrowserEndpoint, usesSharedBrowser } from '../extensions/oracle/shared/managed-browser-helpers.mjs';
 import { appendOracleJobLifecycleEvent, applyOracleJobCleanupWarnings, timedOutRecollectionBinding } from '../extensions/oracle/shared/job-lifecycle-helpers.mjs';
 import { activateDownloadControl, captureExpression, captureDownload, collectNativeDownload, collectionOutcome, composeResearchResponse, durationLabelSeconds, observeConversationExpression, readResearchReportState, redactTransportSecrets, turnContentSha256, validateArtifactBytes } from '../extensions/oracle/worker/response-capture.mjs';
 import { CHATGPT_COMPOSER_EDITOR_SELECTOR, CHATGPT_STOP_CONTROL_SELECTOR, classifyDeepResearchTurn, deriveAssistantCompletionSignature, isChatGptComposerEntry, waitForStationaryControl } from '../extensions/oracle/worker/chatgpt-ui-helpers.mjs';
@@ -123,11 +123,12 @@ try {
   const openUrl = async (url) => { opens.push(url); if (url.startsWith(origin)) await navigate(url); };
   // `sleep` is imported by the worker from the shared time helpers, so it is injected, not extracted;
   // bounded capture retries need no wall-clock delay against a static synthetic page.
-  const workerSource = extract(['captureBoundTurn', 'acquireBoundTurn', 'returnToOwnConversation', 'noteOwnConversation', 'collectBoundResult', 'flushArtifactsState', 'preserveCaptureFile', 'secureWriteText', 'ensurePrivateDir', 'toJsonScript', 'toAsyncJsonScript', 'runRecollection', 'OracleWorkerError']);
+  const workerSource = extract(['captureBoundTurn', 'acquireBoundTurn', 'returnToOwnConversation', 'noteOwnConversation', 'collectBoundResult', 'collectPageDownload', 'flushArtifactsState', 'preserveCaptureFile', 'secureWriteText', 'ensurePrivateDir', 'toJsonScript', 'toAsyncJsonScript', 'runRecollection', 'OracleWorkerError']);
   const dependencyNames = ['createHash','existsSync','readFile','writeFile','rename','chmod','mkdir','join','basename','captureExpression','captureDownload','collectionOutcome','composeResearchResponse','durationLabelSeconds','readResearchReportState','redactTransportSecrets','turnContentSha256','validateArtifactBytes','appendOracleJobLifecycleEvent','applyOracleJobCleanupWarnings','jobDir','evalPage','openUrl','conversationIdFromUrl','sleep','usesSharedBrowser','timedOutRecollectionBinding','AgentBrowserTimeoutError'];
   // The browser adapter retains dead session identities and enforces the Unix socket limit.
   // Collection itself still executes production functions against real Chromium above.
-  const factory = new Function(...dependencyNames, `let currentJob; let shuttingDown=false; let conversationLeftEpisode=false;
+  const factory = new Function('RelayCdpClient','activateDownloadControl','collectNativeDownload','isolatedPageTarget','sharedBrowserEndpoint',...dependencyNames, `let currentJob; let shuttingDown=false; let conversationLeftEpisode=false;
+    const ARTIFACT_DOWNLOAD_TIMEOUT_MS=5000;
     const retiredSessions=new Set();
     const jobId='synthetic', ORACLE_STATE_DIR='synthetic';
     function isGrokJob() { return false; }
@@ -135,7 +136,7 @@ try {
     async function assertManagedBrowserUnchanged() {}
     // The proof models a supported driver; the version gate has its own regression test.
     const AGENT_BROWSER_BIN='synthetic';
-    async function assertAgentBrowserVersionSupported() { return '0.41.2'; }
+    async function assertAgentBrowserVersionSupported() { return '0.45.0'; }
     async function mutateJob(fn) { currentJob=fn(currentJob); return currentJob; }
     async function readJob() { return currentJob; }
     async function withLock(...args) { return args.at(-1)(); }
@@ -162,7 +163,7 @@ try {
       collect:async(job,binding,fallbackText)=>{currentJob=job;await collectBoundResult(job,binding,fallbackText);return currentJob;},
       recollect:async(job, warnings=[])=>{currentJob=job;retiredSessions.add(job.runtimeSessionName);nextCleanupWarnings=warnings;await runRecollection();return currentJob;}
     };`);
-  const makeWorker = (dir) => factory(createHash,existsSync,readFile,writeFile,rename,chmod,mkdir,join,basename,captureExpression,captureDownload,collectionOutcome,composeResearchResponse,durationLabelSeconds,readResearchReportState,
+  const makeWorker = (dir, isolatedTarget) => factory(RelayCdpClient,activateDownloadControl,collectNativeDownload,isolatedTarget,sharedBrowserEndpoint,createHash,existsSync,readFile,writeFile,rename,chmod,mkdir,join,basename,captureExpression,captureDownload,collectionOutcome,composeResearchResponse,durationLabelSeconds,readResearchReportState,
     redactTransportSecrets,turnContentSha256,validateArtifactBytes,appendOracleJobLifecycleEvent,applyOracleJobCleanupWarnings,dir,evalPage,openUrl,conversationIdFromUrl,() => sleep(1),usesSharedBrowser,timedOutRecollectionBinding,AgentBrowserTimeoutError);
   const jobDir = join(root, 'job');
   await mkdir(jobDir);
@@ -183,6 +184,27 @@ try {
   assert.equal(await evaluate('window.downloadClicks'), 1, 'Valid artifact should not be downloaded again');
   assert.equal(await evaluate('window.oldClicks'), 0);
   assert.equal(await evaluate('document.querySelector("[contenteditable]").textContent'), 'DO_NOT_SEND');
+  // A detached anchor using its original native click bypasses the in-page
+  // capture hooks. The CDP fallback must recover exact bytes on the original tab.
+  await cdp.send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: join(root, 'native-fixture') }, session);
+  await evaluate(`window.nativeClick=HTMLAnchorElement.prototype.click; window.firstHandler=document.querySelector('button').onclick;
+    document.querySelector('button').onclick=()=>{const a=document.createElement('a'); a.href=URL.createObjectURL(new Blob(['CDP-only bytes'])); a.download='native.txt'; window.nativeClick.call(a);};`);
+  const endpoint = `http://127.0.0.1:${port}`;
+  for (const [mode, fields] of Object.entries({
+    isolated: {},
+    managed: { managedBrowser: { endpoint }, relayTargetId: targetId },
+    relay: { config: { ...job.config, browser: { chatGptRelayEndpoint: endpoint } }, relayTargetId: targetId },
+  })) {
+    const dir = join(root, `fallback-${mode}`);
+    await mkdir(dir);
+    const target = mode === 'isolated' ? { endpoint, targetId } : undefined;
+    await makeWorker(dir, target).collect({ ...job, ...fields, responsePath: join(dir, 'response.md') }, binding);
+    const [fallback] = JSON.parse(await readFile(join(dir, 'artifacts.json'), 'utf8'));
+    assert.equal(fallback.state, 'validated', JSON.stringify(fallback));
+    assert.equal(fallback.nativeDownload.source, 'blob');
+    assert.equal(await readFile(fallback.copiedPath, 'utf8'), 'CDP-only bytes');
+  }
+  await evaluate(`document.querySelector('button').onclick=window.firstHandler`);
   // A failed recollection retains earlier usable bytes and declares missing bound content.
   const staleCleanupAt = new Date(Date.now() - 45 * 60 * 1000).toISOString();
   const completed = { ...second, status: 'complete', phase: 'complete', completedAt: new Date().toISOString(), runtimeSessionName: 'oracle-a0b3cbba-e718-43cc-aec2-1dbde5831d5e', cleanupPending: false, lastCleanupAt: staleCleanupAt,
@@ -367,7 +389,7 @@ document.querySelector('button').onclick = () => setTimeout(() => { const option
     assert.equal(composerDeclarations.length, composerNames.size);
     const editorExpression = `[...document.querySelectorAll(${JSON.stringify(CHATGPT_COMPOSER_EDITOR_SELECTOR)})].find((el) => el.isContentEditable)`;
     const writeComposer = new Function('evalPage', 'snapshotText', 'findEntry', 'isGrokJob', 'agentBrowser', 'CHATGPT_COMPOSER_EDITOR_SELECTOR', 'isChatGptComposerEntry',
-      'AGENT_BROWSER_TIMEOUTS', 'batchInvocation', 'composerTextDigest', 'composerTextDigestExpression', 'withHeartbeatWhile', 'log',
+      'AGENT_BROWSER_TIMEOUTS', 'batchInvocation', 'fillCommand', 'composerTextDigest', 'composerTextDigestExpression', 'withHeartbeatWhile', 'log',
       composerDeclarations.map(node => node.getText(tree)).join('\n') + '\nreturn setComposerText;')(
       async (_job, expression) => { const result = await evaluate(
         `(async () => {
@@ -393,8 +415,9 @@ document.querySelector('button').onclick = () => setTimeout(() => { const option
       (entries, predicate) => entries.find(predicate), () => false,
       async (_job, subcommand, options) => {
         assert.equal(subcommand, 'batch');
-        const [[command, ref, text]] = JSON.parse(options.input);
+        const [[command, ref, separator, text]] = JSON.parse(options.input);
         assert.equal(command, 'fill');
+        assert.equal(separator, '--');
         await evaluate(`(() => {
           const editor = ` + (ref === 'editor' ? editorExpression : `document.querySelector('textarea')`) + `;
           if (!editor?.isContentEditable) throw new Error('Stale fallback textbox reference');
@@ -402,7 +425,7 @@ document.querySelector('button').onclick = () => setTimeout(() => { const option
         })()`);
       },
       CHATGPT_COMPOSER_EDITOR_SELECTOR, isChatGptComposerEntry,
-      AGENT_BROWSER_TIMEOUTS, batchInvocation, composerTextDigest, composerTextDigestExpression, async task => task(), async () => {},
+      AGENT_BROWSER_TIMEOUTS, batchInvocation, fillCommand, composerTextDigest, composerTextDigestExpression, async task => task(), async () => {},
     );
     const editorText = () => evaluate(`(${editorExpression}).innerText`);
     for (const [shell, fallbackLabel] of [['legacy', 'Chat with ChatGPT'], ['current', 'Ask ChatGPT']]) {

@@ -47,7 +47,7 @@ else process.exitCode = 2;
 async function driverCommands(): Promise<string[][]> {
   return (await readFile(driverLog, "utf8")).trim().split("\n").filter(Boolean).map((line) => JSON.parse(line));
 }
-await writeDriver("agent-browser 0.41.2");
+await writeDriver("agent-browser 0.45.0");
 const { loadOracleConfig } = await import("../extensions/oracle/lib/config.js");
 const { assertOracleSubmitPrerequisites, cleanupRuntimeArtifacts } = await import("../extensions/oracle/lib/runtime.js");
 const { classifyOracleReadinessError } = await import("../extensions/oracle/lib/tools.js");
@@ -75,13 +75,13 @@ test("npm pack excludes tests and retains the extension and worker", async (t) =
 });
 
 test("preflight rejects unsupported or unknown driver versions and caches each binary verdict", { skip: process.platform === "win32" }, async () => {
-  for (const version of ["agent-browser 0.39.1", "garbage"]) {
+  for (const version of ["agent-browser 0.41.2", "garbage"]) {
     await writeDriver(version);
     for (let tick = 0; tick < 3; tick++) {
       await assert.rejects(() => assertOracleSubmitPrerequisites(config, "grok"), (error: unknown) => {
         assert.ok(error instanceof Error);
-        assert.match(error.message, version === "garbage" ? /could not be determined/ : /too old: found 0\.39\.1/);
-        assert.match(error.message, /0\.41\.2 or newer/);
+        assert.match(error.message, version === "garbage" ? /could not be determined/ : /too old: found 0\.41\.2/);
+        assert.match(error.message, /0\.45\.0 or newer/);
         const readiness = classifyOracleReadinessError(error);
         assert.equal(readiness.readiness, classifyOracleReadinessError(new Error("Oracle prerequisite not found on PATH: agent-browser. Install agent-browser and retry.")).readiness);
         assert.equal(readiness.message, error.message);
@@ -90,7 +90,7 @@ test("preflight rejects unsupported or unknown driver versions and caches each b
     }
     assert.deepEqual(await driverCommands(), [["--version"]]);
   }
-  for (const version of ["agent-browser 0.41.2", "0.42.0-beta.1"]) {
+  for (const version of ["agent-browser 0.45.0", "0.46.0-beta.1"]) {
     await writeDriver(version);
     await Promise.all(Array.from({ length: 3 }, () => assertOracleSubmitPrerequisites(config, "grok")));
     await assertOracleSubmitPrerequisites(config, "grok");
@@ -101,12 +101,13 @@ test("preflight rejects unsupported or unknown driver versions and caches each b
 test("the shared version gate accepts supported releases and rejects old or unreadable versions", { skip: process.platform === "win32" }, async () => {
   const { assertAgentBrowserVersionSupported } = await import("../extensions/oracle/shared/agent-browser-version.mjs");
   for (const [output, expected] of [
-    ["agent-browser 0.39.1", /too old: found 0\.39\.1.*need 0\.41\.2 or newer/],
+    ["agent-browser 0.39.1", /too old: found 0\.39\.1.*need 0\.45\.0 or newer/],
     ["agent-browser 0.40.0", /too old: found 0\.40\.0/],
     ["agent-browser 0.41.1", /too old: found 0\.41\.1/],
     ["garbage", /version could not be determined/],
-    ["agent-browser 0.41.2", "0.41.2"],
-    ["0.42.0-beta.1", "0.42.0"],
+    ["agent-browser 0.44.9", /too old: found 0\.44\.9/],
+    ["agent-browser 0.45.0", "0.45.0"],
+    ["0.46.0-beta.1", "0.46.0"],
     ["agent-browser 1.0.0", "1.0.0"],
   ] as const) {
     await writeDriver(output);
@@ -133,7 +134,7 @@ test("config rejects driver-invalid session prefixes while retaining Unicode let
 
 test("runtime cleanup closes listed sessions only", { skip: process.platform === "win32" }, async () => {
   for (const listed of [[], ["oracle-x"]]) {
-    await writeDriver("agent-browser 0.41.2", listed);
+    await writeDriver("agent-browser 0.45.0", listed);
     const report = await cleanupRuntimeArtifacts({ runtimeSessionName: "oracle-x" });
     assert.deepEqual(report.warnings, []);
     assert.deepEqual(await driverCommands(), listed.length

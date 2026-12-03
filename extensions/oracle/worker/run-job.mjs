@@ -23,11 +23,11 @@ import { closeAgentBrowserSession, killProcess, killProcessTree, readProcessStar
 import { getOracleJobsDir, getOracleStateDir, isTrustedOracleJobDir, isValidOracleJobId, listTrustedOracleJobIds } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
-import { AGENT_BROWSER_TIMEOUTS, AgentBrowserTimeoutError, createAgentBrowserRunner, parseEvalResult, batchInvocation } from "./agent-browser-helpers.mjs";
+import { AGENT_BROWSER_TIMEOUTS, AgentBrowserTimeoutError, createAgentBrowserRunner, parseEvalResult, batchInvocation, fillCommand } from "./agent-browser-helpers.mjs";
 import { closeRelayTab } from "../shared/relay-browser-helpers.mjs";
 import { acquireManagedBrowser, managedBrowserReplaced, releaseManagedBrowser, sharedBrowserEndpoint, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import { RelayCdpClient } from "../shared/relay-cdp-client.mjs";
-import { parseSnapshotEntries } from "./artifact-heuristics.mjs";
+import { parseSnapshotEntries, stripSnapshotHints } from "./artifact-heuristics.mjs";
 import {
   activateDownloadControl,
   captureExpression,
@@ -148,6 +148,7 @@ class OracleWorkerError extends Error {
 let cpSupportsApfsCloneFlag;
 let currentJob;
 let browserStarted = false;
+let isolatedPageTarget;
 let browserProcess;
 let browserProcessError;
 let cleaningUpBrowser = false;
@@ -624,6 +625,7 @@ async function closeBrowser(job) {
     if (tabCleanupError) throw tabCleanupError;
   } finally {
     await terminateBrowserProcess();
+    isolatedPageTarget = undefined;
     browserStarted = false;
     cleaningUpBrowser = false;
   }
@@ -758,7 +760,9 @@ async function launchBrowser(job, url) {
   const endpoint = await waitForDevToolsEndpoint(job);
   await log(`Connecting agent-browser session ${job.runtimeSessionName} to isolated Chrome DevTools endpoint`);
   await agentBrowser(job, "connect", endpoint);
-  await agentBrowser(job, "open", url);
+  const opened = JSON.parse((await agentBrowser(job, "--json", "open", url)).stdout);
+  if (!opened.success || !opened.data?.targetId) throw new Error("The isolated browser did not identify the job's tab.");
+  isolatedPageTarget = { endpoint: `http://${new URL(endpoint).host}`, targetId: opened.data.targetId };
   browserStarted = true;
 }
 
@@ -846,7 +850,7 @@ async function noteOwnConversation() {
 
 async function snapshotText(job) {
   const { stdout } = await agentBrowser(job, "snapshot", "-i");
-  return stdout;
+  return stripSnapshotHints(stdout);
 }
 
 async function readPageSignals(job, options = {}) {
@@ -1167,7 +1171,7 @@ async function setComposerText(job, text) {
   const snapshot = await snapshotText(job);
   const entry = findEntry(snapshot, isChatGptComposerEntry);
   if (!entry) throw new Error("Could not find ChatGPT composer textbox");
-  const invocation = batchInvocation([["fill", entry.ref, text]]);
+  const invocation = batchInvocation([fillCommand(entry.ref, text)]);
   await withHeartbeatWhile(() => agentBrowser(job, ...invocation.args, { input: invocation.input, timeoutMs: AGENT_BROWSER_TIMEOUTS.batch }));
   const [expected, actual] = await Promise.all([
     composerTextDigest(text),
@@ -2526,6 +2530,31 @@ async function flushArtifactsState(artifacts) {
     && (item.state === "validated" || (item.state === undefined && !item.error && !item.unconfirmed))).map((item) => item.copiedPath))] }));
 }
 
+// Unlike the CLI's download command, this never assumes the browser can write a
+// path on the worker host. Attach to the original job-owned tab, not the active tab.
+async function collectPageDownload(job, selector) {
+  await assertManagedBrowserUnchanged(job);
+  const shared = sharedBrowserEndpoint(job);
+  const target = shared ? { endpoint: shared, targetId: job.relayTargetId } : isolatedPageTarget;
+  if (!target?.targetId) throw new Error("Native download needs the job-owned tab identity.");
+  const cdp = await RelayCdpClient.connect(target.endpoint);
+  try {
+    const { sessionId } = await cdp.send("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+    if (!sessionId) throw new Error("Native download could not attach to the job-owned tab.");
+    return await collectNativeDownload({
+      cdp, pageSessionId: sessionId, timeoutMs: ARTIFACT_DOWNLOAD_TIMEOUT_MS,
+      activate: async () => {
+        if (shuttingDown) throw new Error("Oracle worker is shutting down.");
+        const result = await cdp.send("Runtime.evaluate", {
+          expression: `(${activateDownloadControl.toString()})(${JSON.stringify(selector)})`, awaitPromise: true, returnByValue: true,
+        }, sessionId);
+        if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || "Bound download control could not be activated.");
+        return result.result.value;
+      },
+    });
+  } finally { cdp.close(); }
+}
+
 async function preserveCaptureFile(path, content) {
   const bytes = Buffer.isBuffer(content) ? content : Buffer.from(content);
   const digest = createHash("sha256").update(bytes).digest("hex");
@@ -2633,7 +2662,6 @@ async function collectBoundResult(job, binding, fallbackText = "", verifiedRecol
         let persisting = false;
         try {
           let downloaded;
-          let nativeDownloadPath;
           if (frame) {
             downloaded = await withHeartbeatWhile(() => collectNativeDownload({
               cdp: deepResearchCdp, pageSessionId: deepResearchPageSession, frameSessionId: frame.sessionId,
@@ -2645,13 +2673,9 @@ async function collectBoundResult(job, binding, fallbackText = "", verifiedRecol
             const expression = "(" + captureDownload.toString() + ")(" + JSON.stringify(candidate.selector) + ")";
             try {
               downloaded = await withHeartbeatWhile(() => evalPage(job, toAsyncJsonScript(`return await ${expression};`), { timeoutMs: 105_000 }));
-            } catch (browserCaptureError) {
-              nativeDownloadPath = join(artifactsDir, `.download-${candidate.candidateId}-${randomUUID()}`);
-              await log(`Browser byte capture for ${candidate.candidateId} did not observe a file; using the driver's pre-armed native download listener.`);
-              await withHeartbeatWhile(() => agentBrowser(job, "download", candidate.selector, nativeDownloadPath, { timeoutMs: ARTIFACT_DOWNLOAD_TIMEOUT_MS }));
-              downloaded = { bytesBase64: (await readFile(nativeDownloadPath)).toString("base64"), fileName: candidate.fileName || "", contentType: "" };
-            } finally {
-              if (nativeDownloadPath) await rm(nativeDownloadPath, { force: true }).catch(() => undefined);
+            } catch {
+              await log(`In-page capture for ${candidate.candidateId} did not expose bytes; collecting the native download on the job's tab.`);
+              downloaded = await withHeartbeatWhile(() => collectPageDownload(job, candidate.selector));
             }
           }
           if (!downloaded?.bytesBase64) throw new Error("Download did not expose bytes.");

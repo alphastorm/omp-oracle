@@ -24,6 +24,7 @@ export function filterImportableAuthCookies(
   cookies: ImportedAuthCookie[],
   chatUrl: string,
 ): { cookies: NormalizedAuthCookie[]; dropped: Array<{ cookie: NormalizedAuthCookie; reason: string }> };
+export function buildCookieSetArgs(cookie: NormalizedAuthCookie): string[];
 
 export function ensureAccountCookie(
   cookies: NormalizedAuthCookie[],

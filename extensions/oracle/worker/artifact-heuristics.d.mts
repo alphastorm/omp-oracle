@@ -9,3 +9,4 @@ export interface SnapshotEntry {
 }
 
 export function parseSnapshotEntries(snapshot: string): SnapshotEntry[];
+export function stripSnapshotHints(snapshot: string): string;

@@ -15,12 +15,12 @@ import { agentBrowserSpawnOptions } from "../shared/agent-browser-env.mjs";
 import { getOracleStateDir } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
-import { parseEvalResult } from "./agent-browser-helpers.mjs";
+import { batchInvocation, parseEvalResult } from "./agent-browser-helpers.mjs";
 import { classifyGrokAuthPage, providerPageSignalsExpression } from "./provider-page-signals.mjs";
 import { CHATGPT_COMPOSER_EDITOR_SELECTOR } from "./chatgpt-ui-helpers.mjs";
-import { ensureAccountCookie, filterImportableAuthCookies } from "./auth-cookie-policy.mjs";
+import { buildCookieSetArgs, ensureAccountCookie, filterImportableAuthCookies } from "./auth-cookie-policy.mjs";
 import { getCookiesFromConfiguredChromiumSource } from "./chromium-cookie-source.mjs";
-import { parseSnapshotEntries } from "./artifact-heuristics.mjs";
+import { parseSnapshotEntries, stripSnapshotHints } from "./artifact-heuristics.mjs";
 import { buildAllowedChatGptOrigins, CHATGPT_ADD_FILES_LABEL, isChatGptComposerEntry } from "./chatgpt-ui-helpers.mjs";
 import { stripUrlQueryAndHash } from "./chatgpt-flow-helpers.mjs";
 import { buildAccountChooserCandidateLabels, classifyChatAuthPage, isAuthNavigationError, normalizeLoginProbeResult } from "./auth-flow-helpers.mjs";
@@ -349,7 +349,7 @@ async function getUrl() {
 
 async function snapshotText() {
   const { stdout } = await targetCommand("snapshot", "-i", { logLabel: "snapshot -i" });
-  return stdout || "";
+  return stripSnapshotHints(stdout || "");
 }
 
 async function pageText() {
@@ -572,24 +572,17 @@ async function readSourceCookies() {
   return normalizedCookies;
 }
 
-function cookieSetArgs(cookie) {
-  const args = ["cookies", "set", cookie.name, cookie.value, "--domain", cookie.domain, "--path", cookie.path || "/"];
-  if (cookie.httpOnly) args.push("--httpOnly");
-  if (cookie.secure) args.push("--secure");
-  if (cookie.sameSite) args.push("--sameSite", cookie.sameSite);
-  if (cookie.expires) args.push("--expires", String(cookie.expires));
-  return args;
-}
-
 async function seedCookiesIntoTarget(cookies) {
   await log(`Clearing isolated browser cookies before seeding fresh ${providerName()} cookies`);
   await targetCommand("cookies", "clear", { logLabel: "cookies clear" });
 
   let applied = 0;
   for (const cookie of cookies) {
-    const args = cookieSetArgs(cookie);
+    // stdin keeps credentials off the process list and prevents values such as
+    // "--json" from being consumed by the driver's global flag parser.
+    const { args, input } = batchInvocation([buildCookieSetArgs(cookie)]);
     await log(`Applying cookie ${cookie.name}@${cookie.domain} path=${cookie.path} httpOnly=${cookie.httpOnly} secure=${cookie.secure} sameSite=${cookie.sameSite || "(none)"} expires=${cookie.expires ?? "session"}`);
-    const result = await targetCommand(...args, { logLabel: `cookies set ${cookie.name}@${cookie.domain}` });
+    const result = await targetCommand(...args, { input, logLabel: `cookies set ${cookie.name}@${cookie.domain}` });
     if (result.code === 0) applied += 1;
   }
 
