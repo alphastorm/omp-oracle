@@ -4,7 +4,7 @@ Versions from `0.1.0` are `omp-oracle` releases; the numbering restarts for the 
 identity and does not continue upstream `pi-oracle`'s `0.7.x` line. The inherited upstream
 history is kept below the divider.
 
-## Unreleased
+## 0.4.17 - 2026-12-03
 
 ### Added
 
@@ -12,12 +12,12 @@ history is kept below the divider.
 
 ### Changed
 
-- the ChatGPT preset proof and Oracle prompts support Oh My Pi's default tool commands as well as direct tool calls
+- require `agent-browser` 0.45.0 or newer; preserve literal prompt text, distinguish snapshot hints from control labels, and recover native downloads from the job's own tab
+- directory archive inputs now respect Git ignore rules, including in nested checkouts and initialized submodules; name an ignored path explicitly to include it
+- directory archives skip `.jks`, `.keystore`, `.keychain`, and `.keychain-db` files, and file-name exclusions ignore letter case (`.PEM`, `.KEY`, `.ENV`), keeping `.env` templates such as `.env.defaults`
 - explicitly named in-project symlinks include the target file or directory contents under the selected name
 - cap compressed Grok archives at 150 MB (150,000,000 bytes)
-- directory archives skip `.jks`, `.keystore`, `.keychain`, and `.keychain-db` files, and file-name exclusions ignore letter case (`.PEM`, `.KEY`, `.ENV`), keeping `.env` templates such as `.env.defaults`
-- directory archive inputs now respect Git ignore rules, including in nested checkouts and initialized submodules; name an ignored path explicitly to include it
-- require `agent-browser` 0.45.0 or newer; preserve literal prompt text, distinguish snapshot hints from control labels, and recover native downloads from the job's own tab
+- the ChatGPT preset proof and Oracle prompts support Oh My Pi's default tool commands as well as direct tool calls
 - the development baseline moves to `pi` 1.8.0 (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` `^1.8.0`), the floor upstream `pi-oracle` adopted in 0.7.43. Pi 1.8.0 pins patched `cross-spawn` (7.1.2) and `minimatch` (11.0.9) and pulls `ws` 8.23.1, so the development audit drops from five findings to none; `typebox` stays at 1.3.27, the copy Pi 1.8.0 pins. The published package does not change: the `pi` packages remain optional wildcard peers
 - use pnpm for development and CI; dependency resolution and Dependabot version updates still wait two days after a release, except for `@earendil-works/*`
 
