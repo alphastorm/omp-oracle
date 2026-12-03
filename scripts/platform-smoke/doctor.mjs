@@ -1,6 +1,6 @@
 // Preflight checks for the omp-oracle Crabbox platform smoke gate.
 
-import { execFileSync, execSync } from "node:child_process";
+import { execFileSync, execSync, spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, mkdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -93,6 +93,19 @@ function runCrabboxDoctor(cbox, label, args, timeout = 120_000) {
   else fail(`${label} doctor failed: ${parsed.error ?? "not ok"}`);
 }
 
+export function formatToolProbeFailure({ status, signal, stdout, stderr, error }) {
+  const details = [`Crabbox exit=${status ?? "none"} signal=${signal ?? "none"}`];
+  for (const [stream, output] of [["error", error?.message], ["stderr", stderr], ["stdout", stdout]]) {
+    const tail = output
+      ?.replace(/(\b[\w-]*(?:token|secret|password|api[_-]?key)\s*=\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^\s&;]+)/gi, "$1[redacted]")
+      .replace(/(\bBearer[ \t]+)[A-Za-z0-9._~+/-]+=*/gi, "$1[redacted]")
+      .trim()
+      .slice(-2000);
+    if (tail) details.push(`${stream}: ${tail}`);
+  }
+  return details.join("; ");
+}
+
 function runTargetToolProbe(cbox, targetName, config) {
   const required = targetName === "windows-native"
     ? ["node", "npm", "git", "tar", "zstd", "agent-browser"]
@@ -102,11 +115,16 @@ function runTargetToolProbe(cbox, targetName, config) {
     : `missing=""; for tool in ${required.join(" ")}; do command -v "$tool" >/dev/null 2>&1 || missing="$missing $tool"; done; if [ -n "$missing" ]; then echo "missing=$missing"; exit 1; fi; zstd --version >/dev/null && agent-browser --version >/dev/null && echo tools-ok`;
   const baseArgs = targetBaseArgs(targetName, config);
   if (targetName === "macos") baseArgs.push("--reclaim");
-  const result = silent(cbox, ["run", ...baseArgs, "--no-sync", "--shell", command], {
+  const result = spawnSync(cbox, ["run", ...baseArgs, "--no-sync", "--shell", command], {
+    encoding: "utf8",
     env: { ...process.env, CRABBOX_SYNC_GIT_SEED: "false" },
     timeout: targetName === "windows-native" ? 300_000 : 180_000,
   });
-  result?.includes("tools-ok") ? ok(`${targetName} required target tools OK`) : fail(`${targetName} required target tools missing or probe failed${result ? `: ${result.split(/\r?\n/).slice(-3).join(" | ")}` : ""}`);
+  if (!result.error && result.status === 0 && result.stdout.includes("tools-ok")) {
+    ok(`${targetName} required target tools OK`);
+  } else {
+    fail(`${targetName} required target tools missing or probe failed: ${formatToolProbeFailure(result)}`);
+  }
 }
 
 function verifyWindowsTemplate(config) {

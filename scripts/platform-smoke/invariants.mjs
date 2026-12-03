@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import config from "../../platform-smoke.config.mjs";
 import { writeManifest } from "./artifacts.mjs";
+import * as doctor from "./doctor.mjs";
 import { buildPlatformBuildCommand, buildRealExtensionCommand } from "./targets.mjs";
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
@@ -52,6 +53,60 @@ function testEmptySelectionsRejected() {
     assert.match(`${result.stdout ?? ""}\n${result.stderr ?? ""}`, /--suite did not resolve to any suites/);
     assert.doesNotMatch(result.stdout, /=== Target:/, "an empty suite selection must not launch any target");
   }
+}
+
+function testTargetToolProbeReportsCrabboxFailure() {
+  if (process.platform === "win32") return; // The fixture is an executable POSIX shell script.
+  const dir = mkdtempSync(join(tmpdir(), "oracle-doctor-invariants-"));
+  try {
+    const crabbox = join(dir, "crabbox");
+    const token = "fixture-token-not-for-logs";
+    const bearer = "fixture-bearer-not-for-logs";
+    writeFileSync(crabbox, `#!/bin/sh
+case "$1" in
+  --version) echo 0.84.0 ;;
+  providers) echo local-container ;;
+  doctor) echo '{"ok":true}' ;;
+  run)
+    printf 'old stdout %2500s\\nmissing=zstd\\nurl=https://example.invalid/?token=%s\\n' . '${token}'
+    printf 'old stderr %2500s\\nconnection timed out\\nAuthorization: Bearer %s\\n' . '${bearer}' >&2
+    exit 5 ;;
+  *) exit 9 ;;
+esac
+`, { mode: 0o700 });
+    writeFileSync(join(dir, "docker"), "#!/bin/sh\necho fixture-docker\n", { mode: 0o700 });
+    const result = spawnSync(process.execPath, ["--input-type=module", "-e", `
+      import { runDoctor } from "./scripts/platform-smoke/doctor.mjs";
+      await runDoctor({ requiredTargets: ["ubuntu"], artifactRoot: process.argv[1] });
+    `, join(dir, "artifacts")], {
+      cwd: repoRoot,
+      encoding: "utf8",
+      env: { ...process.env, PI_ORACLE_SMOKE_CRABBOX: crabbox, PATH: `${dir}:${process.env.PATH}` },
+    });
+    assert.ifError(result.error);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stderr, /ubuntu required target tools missing or probe failed:.*exit=5/);
+    assert.match(result.stderr, /stdout: [\s\S]*missing=zstd/);
+    assert.match(result.stderr, /stderr: [\s\S]*connection timed out/);
+    for (const omitted of ["old stdout", "old stderr", token, bearer]) {
+      assert.ok(!result.stderr.includes(omitted), `probe diagnostics should omit ${omitted}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+function testToolProbeTimeoutFormatting() {
+  const tailSecret = "s".repeat(2500) + "-secret-suffix";
+  const timedOut = doctor.formatToolProbeFailure({
+    status: null,
+    signal: "SIGTERM",
+    error: new Error("spawnSync crabbox ETIMEDOUT"),
+    stderr: `token=${tailSecret}\nlast stderr`,
+  });
+  assert.match(timedOut, /signal=SIGTERM.*ETIMEDOUT/);
+  assert.match(timedOut, /last stderr/);
+  assert.ok(!timedOut.includes("-secret-suffix"), "redaction must precede tail truncation");
 }
 
 function testPackedInstallCommandRendering() {
@@ -138,6 +193,8 @@ function testRealSmokeExpensiveAgentPathsAreOptIn() {
 testHelpTextIncludesTargetsAndExamples();
 testTargetSelection();
 testEmptySelectionsRejected();
+testTargetToolProbeReportsCrabboxFailure();
+testToolProbeTimeoutFormatting();
 testPackedInstallCommandRendering();
 testRealExtensionPackedInstallRendering();
 testManifestFailure();
