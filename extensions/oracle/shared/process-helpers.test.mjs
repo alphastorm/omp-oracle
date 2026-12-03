@@ -47,9 +47,6 @@ else if (args.at(-1) === 'close') fs.writeFileSync(state, '');
     delete process.env.AGENT_BROWSER_NAMESPACE;
     delete process.env.AGENT_BROWSER_NO_WEBMCP;
     delete process.env.AGENT_BROWSER_NO_VERSION_CHECK;
-    const object = {};
-    helpers.applyAgentBrowserEnvDefaults(object);
-    assert.deepEqual(object, { AGENT_BROWSER_NO_WEBMCP: "1", AGENT_BROWSER_NO_VERSION_CHECK: "1" });
     for (const listed of [true, false]) {
       await writeFile(state, listed ? "s1" : "");
       await writeFile(log, "");

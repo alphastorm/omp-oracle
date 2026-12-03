@@ -37,6 +37,7 @@ for (const disappears of [true, false]) {
     const binary = join(root, "driver");
     await writeFile(binary, `#!${process.execPath}
 (async () => {
+  if (!process.env.AGENT_BROWSER_CONFIG || process.env.AGENT_BROWSER_SESSION === "other") process.exit(1);
   if (process.argv.at(-1) === "close") {
     await fetch(${JSON.stringify(endpoint + "/close")});
     console.log(JSON.stringify({ success: true, data: { targetId: ${JSON.stringify(targetId)} } }));
@@ -46,6 +47,9 @@ for (const disappears of [true, false]) {
 })();
 `);
     await chmod(binary, 0o700);
+    const prior = process.env.AGENT_BROWSER_SESSION;
+    process.env.AGENT_BROWSER_SESSION = "other";
+    t.after(() => { if (prior === undefined) delete process.env.AGENT_BROWSER_SESSION; else process.env.AGENT_BROWSER_SESSION = prior; });
     const closing = closeRelayTab({ binary, sessionName: "fixture", endpoint, targetId });
     if (disappears) {
       assert.equal(await closing, "closed");

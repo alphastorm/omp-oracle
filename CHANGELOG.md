@@ -22,6 +22,7 @@ history is kept below the divider.
 - cancelling `oracle_submit` before dispatch stops archive creation or admission without starting a worker
 - show the cause and redacted output when a Crabbox target tool probe fails
 - remove local context archives when jobs fail or are cancelled before upload, including when a stale worker is reaped
+- isolate browser commands from project configuration and inherited driver settings that change output, actions, or the target session
 
 ## 0.4.16 - 2026-11-16
 

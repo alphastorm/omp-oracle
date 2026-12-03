@@ -10,7 +10,8 @@ import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { getCookies } from "@steipete/sweet-cookie";
 import { assertNotKnownBrowserUserDataPath } from "../shared/browser-profile-helpers.mjs";
-import { closeAgentBrowserSession, applyAgentBrowserEnvDefaults, resolveAgentBrowserBinary, runCommand } from "../shared/process-helpers.mjs";
+import { closeAgentBrowserSession, resolveAgentBrowserBinary, runCommand } from "../shared/process-helpers.mjs";
+import { agentBrowserSpawnOptions } from "../shared/agent-browser-env.mjs";
 import { getOracleStateDir } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
@@ -66,7 +67,6 @@ let SCREENSHOT_PATH = "(oracle-auth screenshot path unavailable)";
 const ORACLE_STATE_DIR = getOracleStateDir();
 const STALE_STAGING_PROFILE_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 const AGENT_BROWSER_BIN = resolveAgentBrowserBinary();
-applyAgentBrowserEnvDefaults();
 
 function readPositiveIntEnv(name, fallback) {
   const value = process.env[name]?.trim();
@@ -145,7 +145,7 @@ async function log(message) {
  * @param {import("../shared/process-helpers.d.mts").OracleRunCommandOptions} [options]
  */
 function spawnCommand(command, args, options = {}) {
-  return runCommand(command, args, { timeoutMs: AGENT_BROWSER_COMMAND_TIMEOUT_MS, killGraceMs: AGENT_BROWSER_KILL_GRACE_MS, ...options });
+  return runCommand(command, args, { timeoutMs: AGENT_BROWSER_COMMAND_TIMEOUT_MS, killGraceMs: AGENT_BROWSER_KILL_GRACE_MS, ...options, ...agentBrowserSpawnOptions(options.env) });
 }
 
 function targetBrowserBaseArgs(options = {}) {

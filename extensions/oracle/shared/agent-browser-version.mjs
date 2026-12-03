@@ -1,5 +1,6 @@
 // Purpose: Enforce the shared host/worker agent-browser driver floor before browser work.
 import { runCommand } from "./process-helpers.mjs";
+import { agentBrowserSpawnOptions } from "./agent-browser-env.mjs";
 
 export const AGENT_BROWSER_MIN_VERSION = "0.41.2";
 
@@ -25,7 +26,7 @@ export async function assertAgentBrowserVersionSupported(binary, { timeoutMs = 5
   );
   let result;
   try {
-    result = await runCommand(binary, ["--version"], { timeoutMs, allowFailure: true });
+    result = await runCommand(binary, ["--version"], { timeoutMs, allowFailure: true, ...agentBrowserSpawnOptions() });
   } catch (error) {
     throw undetermined(error instanceof Error ? error.message : String(error));
   }

@@ -8,6 +8,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import platformSmokeConfig from "../platform-smoke.config.mjs";
+import { agentBrowserSpawnOptions } from "../extensions/oracle/shared/agent-browser-env.mjs";
 
 // The platform harness forwards these credential env names into each target, so both read one config.
 const { defaultProvider: DEFAULT_PROVIDER, defaultModel: DEFAULT_MODEL, authEnvByProvider } = platformSmokeConfig.realSmoke;
@@ -63,9 +64,9 @@ function positiveTimeoutMs(value, label) {
   return timeoutMs;
 }
 
-function commandExists(command, args = ["--version"]) {
+function commandExists(command, args = ["--version"], options = {}) {
   return new Promise((resolvePromise) => {
-    const child = spawn(command, args, { stdio: "ignore", shell: process.platform === "win32" });
+    const child = spawn(command, args, { stdio: "ignore", shell: process.platform === "win32", ...options });
     child.on("error", () => resolvePromise(false));
     child.on("exit", (code) => resolvePromise(code === 0 || code === 1));
   });
@@ -83,7 +84,7 @@ async function doctor() {
     [process.platform === "win32" ? "agent-browser.cmd" : "agent-browser", ["--version"], "agent-browser"],
   ];
   for (const [command, args, label] of requiredCommands) {
-    if (!(await commandExists(command, args))) failures.push(`${label} is not available on PATH`);
+    if (!(await commandExists(command, args, label === "agent-browser" ? agentBrowserSpawnOptions() : {}))) failures.push(`${label} is not available on PATH`);
   }
   const keyNames = authEnvByProvider[provider] ?? [];
   if (truthy(env("PI_ORACLE_REAL_TEST_MODEL_AGENT"))) {
