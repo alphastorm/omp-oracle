@@ -28,7 +28,7 @@ import {
   transitionOracleJobPhase,
 } from "../shared/job-lifecycle-helpers.mjs";
 import type { OracleJobLifecycleEvent as SharedOracleJobLifecycleEvent, OracleJobPhase as SharedOracleJobPhase, OracleJobStatus as SharedOracleJobStatus } from "../shared/job-lifecycle-helpers.mjs";
-import { hasDurableWorkerHandoff as sharedHasDurableWorkerHandoff } from "../shared/job-coordination-helpers.mjs";
+import { hasDurableWorkerHandoff as sharedHasDurableWorkerHandoff, shouldRemoveJobArchive } from "../shared/job-coordination-helpers.mjs";
 import { isTrackedProcessAlive, primeProcessStartedAt, readProcessStartedAt, spawnDetachedNodeProcess, terminateTrackedProcess } from "../shared/process-helpers.mjs";
 import { sharedBrowserCleanupFields, type ManagedBrowserRecord } from "../shared/managed-browser-helpers.mjs";
 import type { OracleConfig, OracleResolvedSelection } from "./config.js";
@@ -75,8 +75,10 @@ export function shouldAdvanceQueueAfterCancellation(job: Pick<OracleJob, "status
 }
 
 export function hasRetainedPreSubmitArchive(job: Pick<OracleJob, "submittedAt" | "archiveDeletedAfterUpload" | "archivePath">): boolean {
-  return !job.submittedAt && !job.archiveDeletedAfterUpload && typeof job.archivePath === "string" && job.archivePath.length > 0;
+  return !job.submittedAt && shouldRemoveJobArchive(job);
 }
+
+export { shouldRemoveJobArchive };
 
 export function hasDurableWorkerHandoff(
   job: Pick<OracleJob, "status" | "phase" | "workerPid" | "workerStartedAt" | "heartbeatAt">,
@@ -482,10 +484,10 @@ export async function cleanupJobResources(
 ): Promise<OracleCleanupReport> {
   const report: OracleCleanupReport = { attempted: [], warnings: [] };
 
-  if (hasRetainedPreSubmitArchive(job)) {
-    report.attempted.push("queuedArchive");
+  if (shouldRemoveJobArchive(job)) {
+    report.attempted.push(job.submittedAt ? "archive" : "queuedArchive");
     await rm(job.archivePath, { force: true }).catch((error: Error) => {
-      report.warnings.push(`Failed to remove queued archive ${job.archivePath}: ${error.message}`);
+      report.warnings.push(`Failed to remove unuploaded archive ${job.archivePath}: ${error.message}`);
     });
   }
 

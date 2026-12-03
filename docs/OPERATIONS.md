@@ -226,7 +226,7 @@ Most Chrome/Chromium-compatible browsers work through Sweet Cookie's default Chr
 <a id="job-outputs-and-retention"></a>
 ## Work with jobs
 
-Every submitted request is a job: one prompt and one archive tracked in a private job directory on disk until retention or `/oracle-clean` removes it.
+Every submitted request has a private job directory. Job metadata and results remain until age-based retention or `/oracle-clean` removes the directory.
 
 ### Where a job's files live
 
@@ -236,7 +236,7 @@ Each job writes its state, prompt, answer, artifacts, and logs under `${PI_ORACL
 | --- | --- | --- |
 | `job.json` | Job creation and updates | Status, phase, `promptSendState`, `observedSelection`, `errorCode`, and file paths |
 | `prompt.md` | Job creation | Exact prompt text sent with the job |
-| `context-<job-id>.tar.zst` or `context-<job-id>.tar.gz` | Before upload | Compressed project archive; deleted once upload is confirmed |
+| `context-<job-id>.tar.zst` or `context-<job-id>.tar.gz` | Before upload | Compressed project archive; deleted once upload is confirmed or the job ends before upload |
 | `response.md` | Bound turn capture | Saved assistant reply or Deep Research report in Markdown |
 | `response.capture.json` | Collection | Turn binding, capture method, fidelity, code blocks, sources, and collection gaps |
 | `response.raw.txt`, `response.raw.html`, `response.block-<n>.txt` | Bound DOM capture | Redacted innerText, sanitized DOM HTML, and exact text per code block |
@@ -245,6 +245,8 @@ Each job writes its state, prompt, answer, artifacts, and logs under `${PI_ORACL
 | `logs/<reason>.url.txt`, `.snapshot.txt`, `.body.txt`, `.signals.txt`, `.png` | Worker failure | Page URL, interactive snapshot, body text, page signals, and screenshot |
 
 Worker failure captures write `logs/<reason>.url.txt`, `logs/<reason>.snapshot.txt`, `logs/<reason>.body.txt`, `logs/<reason>.signals.txt`, and `logs/<reason>.png` for `<reason>` values `preflight-auth-transition`, `preflight-challenge`, `preflight`, `preflight-timeout`, `send-not-accepted`, and `failure`.
+
+If a job fails or is cancelled before upload, cleanup removes its local archive, including when a stale worker is reaped. The filename stays in `job.json`; recollection uses the filename, not the file.
 
 When recollection overwrites `response.md`, `response.capture.json`, `response.raw.txt`, `response.raw.html`, `response.block-<n>.txt`, or an artifact with different bytes, Oracle preserves the prior bytes at `<capture-file>.<sha256>.previous`.
 

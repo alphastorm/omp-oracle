@@ -21,6 +21,14 @@ export function isQueuedOracleJob(job) {
 }
 
 /**
+ * @param {{ archivePath?: unknown; archiveDeletedAfterUpload?: unknown }} job
+ * @returns {boolean}
+ */
+export function shouldRemoveJobArchive(job) {
+  return typeof job.archivePath === "string" && job.archivePath.length > 0 && job.archiveDeletedAfterUpload !== true;
+}
+
+/**
  * @param {{ createdAt: string; queuedAt?: string; id: string }} left
  * @param {{ createdAt: string; queuedAt?: string; id: string }} right
  * @returns {number}

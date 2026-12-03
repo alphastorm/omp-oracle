@@ -19,14 +19,9 @@ history is kept below the divider.
 ### Fixed
 
 - document how to reconnect the Oh My Pi 19.1+ relay after its port changes and surface the recovery step in `relay_unavailable` errors
-
-### Fixed
-
 - cancelling `oracle_submit` before dispatch stops archive creation or admission without starting a worker
-
-### Fixed
-
 - show the cause and redacted output when a Crabbox target tool probe fails
+- remove local context archives when jobs fail or are cancelled before upload, including when a stale worker is reaped
 
 ## 0.4.16 - 2026-11-16
 
