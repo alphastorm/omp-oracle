@@ -113,6 +113,136 @@ Fork entries appear first, newest first, and each entry records what was observe
 
 Recorded by the fork under the `omp-oracle` name, on the maintainer's macOS workstation. Artifact run ids are stored under the gitignored `.artifacts/` root.
 
+#### 0.4.17 (2026-12-03, `9976ec7`)
+
+Times below are UTC.
+
+- Scope, each pull request squash-merged except the upstream sync, which landed by fast-forward:
+  - [#67](https://github.com/alphastorm/omp-oracle/pull/67) `00e8d30`: merge of upstream
+    `pi-oracle` 0.7.44 (`38dfc47`) with the sync record in [Upstream](UPSTREAM.md#sync-record),
+    which lists what was ported and why the rest was not adopted.
+  - Driver: [#53](https://github.com/alphastorm/omp-oracle/pull/53) `8f09962` runs
+    `agent-browser` from a private directory with an allowlisted environment;
+    [#65](https://github.com/alphastorm/omp-oracle/pull/65) `09eef5c` requires 0.45.0, reads
+    snapshot hints, passes prompt text after `--`, imports cookies through `batch` stdin, and
+    collects native downloads over CDP on the job's tab. The Ubuntu smoke image installs 0.45.0.
+  - Archives: [#54](https://github.com/alphastorm/omp-oracle/pull/54) `7c15839` (Git-ignore-aware
+    expansion), [#55](https://github.com/alphastorm/omp-oracle/pull/55) `e40a299` (keystore and
+    `.env` exclusions), [#56](https://github.com/alphastorm/omp-oracle/pull/56) `edaa11c` (Grok's
+    150 MB ceiling), [#64](https://github.com/alphastorm/omp-oracle/pull/64) `c626522` (named
+    symlink targets), [#63](https://github.com/alphastorm/omp-oracle/pull/63) `6215595` (archive
+    removal for jobs that end before upload).
+  - Submission: [#60](https://github.com/alphastorm/omp-oracle/pull/60) `af4e0d3` honours the
+    tool call's abort signal and returns `submit_aborted`.
+  - Commands, documentation, and tooling: [#62](https://github.com/alphastorm/omp-oracle/pull/62)
+    `da40da5` (argument completions), [#58](https://github.com/alphastorm/omp-oracle/pull/58)
+    `97cb0f0` (preset proof prompt for tool commands),
+    [#59](https://github.com/alphastorm/omp-oracle/pull/59) `ccafb5a` (Oh My Pi 19.1 relay),
+    [#61](https://github.com/alphastorm/omp-oracle/pull/61) `fdcb247` (doctor probe details),
+    [#57](https://github.com/alphastorm/omp-oracle/pull/57) `52bb038` (two-day dependency
+    cooldown), [#66](https://github.com/alphastorm/omp-oracle/pull/66) `38ba501` (pnpm).
+  - Dependencies: [#50](https://github.com/alphastorm/omp-oracle/pull/50) `ef8423f`
+    (`@steipete/sweet-cookie` 0.4.5), [#52](https://github.com/alphastorm/omp-oracle/pull/52)
+    `347bf86` (`pi` 1.8.0 development baseline).
+  - Review remediation: [#68](https://github.com/alphastorm/omp-oracle/pull/68) `c9651bc`.
+  - Each pull request records its own evidence.
+- Preconditions: #46 and the design proposal #17 were open and are not part of this release. No
+  oracle worker, non-terminal job, or Chrome on the managed profile was running.
+- Live checks through the normal worker on throwaway copies of the managed profile, with
+  `agent-browser` 0.45.0 and Oh My Pi 19.4.2:
+  - At `09eef5c`: `20d3c034` (`instant`) completed in 34 s and `ea9f3b56`, its follow-up, in 31 s
+    with the same `chatUrl` and `collectionBinding.responseIndex` 1. `9ce37a7d`
+    (`thinking_light`) saved its generated file (17 bytes) through in-page capture in 32 s.
+  - At `09eef5c`, `fd549b52` (`deep_research`) read its report from the research widget in
+    94 s. Its Markdown export (537 bytes, collected over CDP on the job's tab) was rejected by
+    the existing heading check, because the three-sentence report had no heading, so the job
+    ended `complete_with_artifact_errors` with the report saved.
+  - Whole-project `.` jobs at `00e8d30` (`e65c4011`, 36 s) and at the remediation head
+    `ca7736e` (`a56beec6`, 36 s): before each submission, the source expansion listed exactly
+    the 159 tracked files and none of the Git-ignored ones. Both archives were deleted after
+    upload.
+- Independent review: one focused review of `00e8d30` with two cross-family critics and one
+  supplement, then one fix-only round on the remediation head `ca7736e`.
+  - Fixed in #68, each with a regression that failed on `00e8d30`:
+    - file-name exclusions now match in any letter case and cover `.keychain` and
+      `.keychain-db`;
+    - the archive `tar` no longer inherits `TAR_OPTIONS`;
+    - Git expansion stops at the home directory;
+    - the portable zstd writer escalates to SIGKILL on cancellation;
+    - relative socket directories are ignored;
+    - a queued job that fails promotion removes its archive.
+  - In the fix-only round neither critic found a remaining defect. The supplement's point about
+    the zstd test fixture was fixed in the test.
+  - Deferred, already present in 0.4.16:
+    - rollback paths release conversation and runtime leases by id without checking the owner;
+    - a `false` result from worker termination is not acted on;
+    - a rejected `agent-browser` version check stays cached for the life of the process.
+  - Also known:
+    - a failed archive unlink after a failed promotion is not reported;
+    - a home directory path containing `:` defeats the Git ceiling;
+    - only the compressor process itself is signalled, not processes a wrapper started.
+- Prep commit `9976ec7` (`chore(release): prepare omp-oracle 0.4.17`) was pushed to `main`
+  before the preset proof and the gate, which both ran on it. Hosted CI passed on it (run
+  [47215159155](https://github.com/alphastorm/omp-oracle/actions/runs/47215159155)).
+- Preset proof, one runner invocation (8/8; 339.8 s from the first job's creation to the last
+  job's completion), through the normal worker on a fresh throwaway copy of the managed profile,
+  with `agent-browser` 0.45.0, driven by a local model on Oh My Pi 19.4.2.
+  - Jobs, creation to completion: `f52b9c05` pro_standard 51.4 s, `2617cf6e` pro_extended
+    30.7 s, `359ed82c` thinking_light 32.3 s, `4867ea4d` thinking_standard 30.7 s, `c0896aac`
+    thinking_extended 31.2 s, `5c02cfd4` thinking_heavy 31.1 s, `2a6e6bf4` instant 31.5 s,
+    `88593832` instant_auto_switch 30.9 s.
+  - Each worker log records one slider read, the stop it set, and the composer digest match.
+    The first job started on `Instant (1 of 5)`. No job reopened the picker or took a stale-stop
+    or missing-turn reload.
+- `release:check` passed on `9976ec7` in 163 s: `verify:oracle` (162 helper tests, 4 site tests,
+  3 documentation tests, the three typechecks, sanity, `pack:check` with 94 files), the capture
+  proof (synthetic, zero sends), the preset check, and doctor.
+  - Crabbox macOS: platform-build 41.7 s, real-extension 4.5 s. Ubuntu: 34.0 s and 4.2 s.
+  - Run ids `run-1796336763543-gcqqe3`, `run-1796336805216-jseqtd`,
+    `run-1796336776830-a1746a`, `run-1796336810848-bzpsft`.
+  - A first attempt failed at the Ubuntu platform-build: the release session's environment set
+    `NODE_OPTIONS` and `BUN_OPTIONS` to a preload that exists only on the workstation, and
+    Crabbox carried them into the container. The gate was rerun with both unset.
+- Release: `v0.4.17` at `9976ec7` pushed. Release run
+  [47220679047](https://github.com/alphastorm/omp-oracle/actions/runs/47220679047): `verify`
+  22:45:28–22:46:58Z (pnpm 12.26.0, frozen install), `publish` 22:47:03–22:47:20Z.
+  - `verify` pack: shasum `b9e9330d37d119a8ad8d1f28f793dcd527cb04ea`, integrity
+    `sha512-SOZLNXr7wqYFR…HPHVvmRVq3OtA==`, 94 files.
+  - `publish` logged `Signed provenance statement`, transparency log index **4237628376**, and
+    `+ omp-oracle@0.4.17`.
+  - The [GitHub release](https://github.com/alphastorm/omp-oracle/releases/tag/v0.4.17) uses
+    the CHANGELOG section.
+- Registry, visible about two and a half minutes after the publish:
+  - `dist.shasum` equals the `verify` pack shasum; `dist.fileCount` 94; `dist-tags.latest`
+    `0.4.17`.
+  - The attestation endpoint answered 200 on the first request. The SLSA provenance names commit
+    `9976ec7d0f4800ad3d1f055ed494f8013b3bbcbb`, `refs/tags/v0.4.17`,
+    `.github/workflows/release.yml`, run attempt 1.
+  - Consumer check: `npm audit signatures` reported 2 packages with verified registry
+    signatures and 2 with verified attestations. The install resolves `@steipete/sweet-cookie`
+    0.4.5, as for 0.4.16.
+- MacBook activation: the global `agent-browser` moved from 0.41.2 to 0.45.0, then
+  `omp plugin uninstall omp-oracle` and `omp plugin install omp-oracle@0.4.17` completed.
+  `omp plugin list` confirmed 0.4.17 on Oh My Pi 19.4.2. A model-free `/oracle-run preflight`
+  from the installed entry point reported ready; no browser launched.
+- Second workstation: the global `agent-browser` moved to 0.45.0. A dry run validated the
+  plugin install, then `git pull --ff-only` and `bun install --frozen-lockfile` left the
+  worktree clean and even with origin. The same preflight reported ready under Oh My Pi 19.4.2.
+  No browser launched and nothing was sent.
+- Post-install job `ba18db0d` ran through the installed entry point (`pro_standard`, 32.8 s),
+  with the operator's configuration pointed at a fresh throwaway copy of the managed profile.
+  - The job completed with `extensionProvenance.packageVersion` 0.4.17 and the installed
+    `sourcePath`. The slider read `Instant (1 of 5)` and was set to Pro. Both markers came back.
+    The account's saved tier is Pro.
+  - The driving agent's feedback: the tool-command form worked in one shell pass, and the
+    dispatch response gave the job id, its paths, and the instruction to wait for the completion
+    wake-up instead of polling.
+- Sessions started before the install keep the old extension code until restarted: 4 on the
+  MacBook (including the release session) and none on the second workstation.
+- Not exercised: no live Grok job, `/oracle-auth` run, relay transport, or native Windows run; no
+  live cancellation of a submission; the CDP download fallback for a generated file did not
+  fire live (`proof:capture` covers it offline).
+
 #### 0.4.16 (2026-11-16, `29fbcfa`)
 
 Times below are UTC.

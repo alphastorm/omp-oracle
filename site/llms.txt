@@ -11,7 +11,7 @@
 ## Install
 
 - Requires Node.js `>=22.19.0`, Google Chrome or Chromium signed in to ChatGPT or Grok,
-  `agent-browser` 0.41.2 or newer, `tar`, and `zstd` (for ChatGPT `.tar.zst` archives).
+  `agent-browser` 0.45.0 or newer, `tar`, and `zstd` (for ChatGPT `.tar.zst` archives).
 - Oh My Pi: `omp install omp-oracle`. `pi`: `pi install npm:omp-oracle`.
 - Forked from `fitchmultz/pi-oracle` and published on npm as `omp-oracle`. `pi-oracle` on npm is the
   upstream package, does not carry this fork's changes, and must be removed first
