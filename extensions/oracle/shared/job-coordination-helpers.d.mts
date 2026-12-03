@@ -58,6 +58,7 @@ export interface OracleQueuedPromotionOptions<TJob extends { id: string; archive
 }
 
 export declare function isQueuedOracleJob(job: OracleDurableWorkerHandoffJobLike | undefined): boolean;
+export declare function shouldRemoveJobArchive(job: { archivePath?: unknown; archiveDeletedAfterUpload?: unknown }): boolean;
 export declare function compareQueuedOracleJobs(
   left: { createdAt: string; queuedAt?: string; id: string },
   right: { createdAt: string; queuedAt?: string; id: string },

@@ -16,8 +16,9 @@ import {
   hasDurableWorkerHandoff,
   jobBlocksAdmission,
   runQueuedJobPromotionPass,
+  shouldRemoveJobArchive,
 } from "../shared/job-coordination-helpers.mjs";
-import { appendOracleJobLifecycleEvent, applyOracleJobCleanupWarnings, clearOracleJobCleanupState, timedOutRecollectionBinding, transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
+import { appendOracleJobLifecycleEvent, applyOracleJobCleanupWarnings, clearOracleJobCleanupState, TERMINAL_ORACLE_JOB_STATUSES, timedOutRecollectionBinding, transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
 import { closeAgentBrowserSession, applyAgentBrowserEnvDefaults, killProcess, killProcessTree, readProcessStartedAt, resolveAgentBrowserBinary, runCommand as spawnCommand, spawnDetachedNodeProcess, terminateTrackedProcess } from "../shared/process-helpers.mjs";
 import { getOracleJobsDir, getOracleStateDir, isTrustedOracleJobDir, isValidOracleJobId, listTrustedOracleJobIds } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
@@ -363,6 +364,18 @@ async function cleanupRuntime(job) {
     // Once no lease and no page remain, the keeper quits a managed browser Oracle opened; a tab that failed to close keeps it open.
     await releaseManagedBrowser(ORACLE_STATE_DIR, managedBrowserLeaseKey);
     managedBrowserLeaseKey = undefined;
+    // A failed promotion may be cleaning up a still-queued job; its archive must survive.
+    const latest = readAnyJob(job.id) ?? job;
+    if (shouldRemoveJobArchive(latest) && (TERMINAL_ORACLE_JOB_STATUSES.includes(latest.status) || latest.cancelRequestedAt)) {
+      try {
+        await rm(latest.archivePath, { force: true });
+        await log(`Unuploaded archive cleanup: ${basename(latest.archivePath)}`).catch(() => undefined);
+      } catch (error) {
+        const message = `Archive cleanup warning: ${error instanceof Error ? error.message : String(error)}`;
+        warnings.push(message);
+        await log(message).catch(() => undefined);
+      }
+    }
     if (browserClosed && !usesSharedBrowser(job.config)) {
       try {
         assertSafeRuntimeProfilePath(job.runtimeProfileDir, "runtime profile", job.config);

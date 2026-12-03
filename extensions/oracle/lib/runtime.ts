@@ -554,7 +554,7 @@ export async function cloneSeedProfileToRuntime(
 const AGENT_BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 
 export interface OracleCleanupReport {
-  attempted: Array<"browser" | "runtimeProfileDir" | "conversationLease" | "runtimeLease" | "queuedArchive">;
+  attempted: Array<"browser" | "runtimeProfileDir" | "conversationLease" | "runtimeLease" | "queuedArchive" | "archive">;
   warnings: string[];
 }
 

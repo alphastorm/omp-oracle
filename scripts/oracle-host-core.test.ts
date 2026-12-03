@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, watch } from "node:fs";
 import { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -163,6 +164,94 @@ test("oracle auth and clean suggest only matching argument values", () => {
       `/${command} with argument prefix ${JSON.stringify(prefix)}`,
     );
   }
+});
+
+test("job archive cleanup stops retaining unuploaded context", { skip: process.platform === "win32", timeout: 10_000 }, async (t) => {
+  const { cancelOracleJob, cleanupJobResources, getJobDir, ORACLE_MISSING_WORKER_GRACE_MS, readJob, reconcileStaleOracleJobs, updateJob } = await import("../extensions/oracle/lib/jobs.js");
+  const { completeJob, createJobForTest } = await import("./oracle-sanity-support.js");
+  const worker = join(repoRoot, "extensions/oracle/worker/run-job.mjs");
+  const fakeChrome = join(root, "fake-chrome");
+  const chromeReady = join(root, "fake-chrome-ready");
+  const sessionFile = join(root, "worker-archive-session.jsonl");
+  const fixtureConfig = { ...config, browser: { ...config.browser, executablePath: fakeChrome } };
+  await writeDriver("agent-browser 0.45.0");
+  await writeFile(sessionFile, "");
+  await writeFile(fakeChrome, `#!${process.execPath}
+const marker = process.env.ORACLE_FIXTURE_CHROME_READY;
+if (!marker) process.exit(71);
+require("node:fs").writeFileSync(marker, "");
+setTimeout(() => process.exit(71), 4000);
+`, { mode: 0o700 });
+  const create = async (subtest: import("node:test").TestContext) => {
+    const id = await createJobForTest(fixtureConfig, root, sessionFile);
+    subtest.after(() => rm(getJobDir(id), { recursive: true, force: true }));
+    const job = readJob(id);
+    assert.ok(job?.submittedAt);
+    return job;
+  };
+
+  await t.test("failed worker cleans up before upload", async (subtest) => {
+    const job = await create(subtest);
+    await assert.rejects(promisify(execFile)(process.execPath, [worker, job.id], { timeout: 4000 }), { code: 1 });
+    const failed = readJob(job.id);
+    assert.equal(failed?.status, "failed");
+    assert.equal(failed.promptSendState, "not_sent");
+    assert.match(failed.error ?? "", /Chrome exited before DevTools became available \(exit code 71\)/);
+    await assert.rejects(readFile(job.archivePath), { code: "ENOENT" });
+  });
+
+  await t.test("worker SIGTERM cleans up with a recorded cancel intent", async (subtest) => {
+    const job = await create(subtest);
+    const child = spawn(process.execPath, [worker, job.id], {
+      env: { ...process.env, ORACLE_FIXTURE_CHROME_READY: chromeReady },
+      stdio: "ignore",
+    });
+    const exited = once(child, "close");
+    let ready = false;
+    try {
+      for (let i = 0; i < 150 && !ready; i++) {
+        ready = await readFile(chromeReady).then(() => true, (error) => {
+          if (error.code !== "ENOENT") throw error;
+          return false;
+        });
+        if (!ready) await sleep(10);
+      }
+      assert.ok(ready, "the worker must have reached its fake browser");
+      await updateJob(job.id, (current) => ({ ...current, cancelRequestedAt: new Date().toISOString(), cancelReason: "fixture cancel" }));
+      assert.equal(child.kill("SIGTERM"), true);
+      assert.deepEqual(await exited, [0, null]);
+      await assert.rejects(readFile(job.archivePath), { code: "ENOENT" });
+    } finally {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGTERM");
+      await exited;
+    }
+  });
+
+  await t.test("cancelling a submitted job removes its local archive", async (subtest) => {
+    const job = await create(subtest);
+    const cancelled = await cancelOracleJob(job.id);
+    assert.equal(cancelled.status, "cancelled");
+    await assert.rejects(readFile(job.archivePath), { code: "ENOENT" });
+  });
+
+  await t.test("reconcile removes the archive of a submitted job whose worker is gone", async (subtest) => {
+    const job = await create(subtest);
+    const staleAt = new Date(Date.now() - ORACLE_MISSING_WORKER_GRACE_MS - 1000).toISOString();
+    await updateJob(job.id, (current) => ({ ...current, createdAt: staleAt, submittedAt: staleAt }));
+    const repaired = await reconcileStaleOracleJobs();
+    assert.equal(repaired.find((entry) => entry.id === job.id)?.status, "failed");
+    await assert.rejects(readFile(job.archivePath), { code: "ENOENT" });
+  });
+
+  await t.test("cleanup skips an archive already removed after confirmed upload", async (subtest) => {
+    const job = await create(subtest);
+    await completeJob(job.id, "failed");
+    const uploaded = await updateJob(job.id, (current) => ({ ...current, archiveDeletedAfterUpload: true }));
+    // A file restored at the old path makes a repeated deletion observable.
+    const report = await cleanupJobResources(uploaded);
+    assert.equal(report.attempted.includes("archive"), false);
+    assert.equal(await readFile(uploaded.archivePath, "utf8"), "sanity archive\n");
+  });
 });
 
 test("interactive oracle input consumes rejected and throwing host submissions without unhandled rejections", async (t) => {
