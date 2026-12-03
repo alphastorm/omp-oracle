@@ -5,16 +5,17 @@
 // Invariants/Assumptions: Archive entries are project-relative paths already validated through resolveArchiveInputs, and archive subprocesses must not inherit browser safe-storage secrets.
 import { execFile, spawn } from "node:child_process";
 import { addAbortListener, once } from "node:events";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, realpathSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, posix } from "node:path";
+import { basename, dirname, join, posix, relative, sep } from "node:path";
 import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import { sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
 import { resolveOracleProviderArchivePlan, type OracleArchiveFormat } from "./provider-capabilities.js";
 import { resolveArchiveInputs, sha256File } from "./jobs.js";
+import { isPathInsideDirectory } from "./runtime.js";
 
 const ARCHIVE_COMMAND_TIMEOUT_MS = 120_000;
 const ARCHIVE_COMMAND_KILL_GRACE_MS = 2_000;
@@ -356,26 +357,55 @@ async function resolveExpandedArchiveEntriesFromInputs(
   cwd: string,
   entries: Array<{ absolute: string; relative: string }>,
   options?: ArchiveWriteOptions,
-): Promise<string[]> {
+) {
+  const sources = new Map<string, string>();
+  const guards = new Map<string, string>();
+  const directoryLinks = new Set<string>();
+  let realRoot: string | undefined;
   const expandedGroups = await awaitArchiveExpansion(entries.map(async (entry) => {
     options?.signal?.throwIfAborted();
     const statEntry = await lstat(entry.absolute);
+    if (statEntry.isSymbolicLink()) {
+      realRoot ??= realpathSync(cwd);
+      const target = realpathSync(entry.absolute);
+      if (!isPathInsideDirectory(realRoot, target)) {
+        throw new Error(`Archive input must resolve inside the project cwd without symlink escapes: ${entry.relative}`);
+      }
+      guards.set(entry.relative, target);
+      const info = await lstat(target);
+      if (info.isFile()) {
+        sources.set(entry.relative, target);
+        return [entry.relative];
+      }
+      if (!info.isDirectory()) throw new Error(`Archive input symlink must point to a regular file or directory: ${entry.relative}`);
+      const targetDir = relative(realRoot, target).split(sep).join("/") || ".";
+      if (targetDir === ".") resolveArchiveInputs(cwd, ["."]); // Keep the whole-home guard through an alias.
+      directoryLinks.add(entry.relative);
+      const paths = await expandDirectory(cwd, targetDir, shouldExcludeArchivePath(entry.relative, true), options);
+      return paths.map((path) => posix.join(entry.relative, posix.relative(targetDir, path)));
+    }
     if (!statEntry.isDirectory()) return [entry.relative];
     return expandDirectory(cwd, entry.relative, shouldExcludeArchivePath(entry.relative, true), options);
   }), options?.signal);
-  return Array.from(new Set(mergeArchiveEntryGroups(expandedGroups))).sort();
+  const names = new Set(mergeArchiveEntryGroups(expandedGroups));
+  // If another input (e.g. ".") contributed the link, its entry must not coexist with its children.
+  for (const dir of directoryLinks) names.delete(dir);
+  for (const entry of entries) {
+    for (let parent = posix.dirname(entry.relative); parent !== "."; parent = posix.dirname(parent)) names.delete(parent);
+  }
+  return { entries: Array.from(names).sort(), sources, guards };
 }
 
 export async function resolveExpandedArchiveEntries(cwd: string, files: string[]): Promise<string[]> {
-  return resolveExpandedArchiveEntriesFromInputs(cwd, resolveArchiveInputs(cwd, files));
+  return (await resolveExpandedArchiveEntriesFromInputs(cwd, resolveArchiveInputs(cwd, files))).entries;
 }
 
 function isWholeRepoArchiveSelection(entries: Array<{ absolute: string; relative: string }>): boolean {
   return entries.length === 1 && entries[0]?.relative === ".";
 }
 
-async function measureArchiveEntrySizes(cwd: string, entries: string[]): Promise<ArchiveSizeBreakdownRow[]> {
-  return Promise.all(entries.map(async (relativePath) => ({ relativePath, bytes: (await lstat(join(cwd, relativePath))).size })));
+async function measureArchiveEntrySizes(cwd: string, entries: string[], sources: ReadonlyMap<string, string>): Promise<ArchiveSizeBreakdownRow[]> {
+  return Promise.all(entries.map(async (relativePath) => ({ relativePath, bytes: (await lstat(sources.get(relativePath) ?? join(cwd, relativePath))).size })));
 }
 
 function formatArchiveOversizeError(args: {
@@ -407,8 +437,7 @@ function writeOctal(value: number, width: number): Buffer {
   return Buffer.from(text, "ascii");
 }
 
-function writeTarName(header: Buffer, name: string): void {
-  const normalized = name.replaceAll("\\", "/");
+function writeTarName(header: Buffer, normalized: string): void {
   const nameBytes = Buffer.byteLength(normalized);
   if (nameBytes <= 100) {
     header.write(normalized, 0, 100, "utf8");
@@ -434,7 +463,11 @@ function buildTarHeader(name: string, options: { mode: number; size: number; mti
   writeOctal(Math.floor(options.mtimeMs / 1000), 12).copy(header, 136);
   Buffer.from("        ", "ascii").copy(header, 148);
   header[156] = options.type === "directory" ? 53 : options.type === "symlink" ? 50 : 48;
-  if (options.linkName) header.write(options.linkName.replaceAll("\\", "/"), 157, 100, "utf8");
+  if (options.linkName) {
+    const linkName = sep === "\\" ? options.linkName.replaceAll("\\", "/") : options.linkName;
+    if (Buffer.byteLength(linkName) > 100) throw new Error(`symlink target is too long for portable tar header: ${name}`);
+    header.write(linkName, 157, 100, "utf8");
+  }
   header.write("ustar", 257, 6, "ascii");
   header.write("00", 263, 2, "ascii");
   let checksum = 0;
@@ -454,11 +487,16 @@ function formatArchiveTimeoutMessage(commandTimeoutMs?: number): string {
   return `Oracle archive subprocess timed out after ${commandTimeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS}ms`;
 }
 
-async function writePortableTarArchiveToStream(cwd: string, entries: string[], stream: Writable, signal: AbortSignal): Promise<void> {
-  for (const entry of entries) {
+async function writePortableTarArchiveToStream(
+  cwd: string,
+  entries: string[],
+  stream: Writable,
+  signal: AbortSignal,
+  options?: ArchiveWriteOptions,
+): Promise<void> {
+  for (const normalizedEntry of entries) {
     signal.throwIfAborted();
-    const normalizedEntry = entry.replaceAll("\\", "/");
-    const absolutePath = join(cwd, normalizedEntry);
+    const absolutePath = options?.sources?.get(normalizedEntry) ?? join(cwd, normalizedEntry);
     const info = await lstat(absolutePath);
     if (info.isSymbolicLink()) {
       await writeChunk(stream, buildTarHeader(normalizedEntry, { mode: info.mode, size: 0, mtimeMs: info.mtimeMs, type: "symlink", linkName: await readlink(absolutePath) }), signal);
@@ -479,7 +517,7 @@ async function writePortableTarArchiveToStream(cwd: string, entries: string[], s
   await writeChunk(stream, Buffer.alloc(1024), signal);
 }
 
-async function writeWindowsTarArchiveToZstd(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, signal: AbortSignal): Promise<void> {
+async function writePortableTarArchiveToZstd(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, signal: AbortSignal, options?: ArchiveWriteOptions): Promise<void> {
   signal.throwIfAborted();
   const scrubbedEnv = sweetCookieSafeStoragePasswordScrubbedEnv(process.env);
   const zstd = spawn(process.env.PI_ORACLE_TEST_ZSTD_BIN ?? "zstd", [level === "normal" ? "-19" : "-3", "-T0", "-f", "-o", archivePath], {
@@ -501,7 +539,7 @@ async function writeWindowsTarArchiveToZstd(cwd: string, entries: string[], arch
     stderr += String(chunk);
   });
   try {
-    await writePortableTarArchiveToStream(cwd, entries, zstd.stdin, signal);
+    await writePortableTarArchiveToStream(cwd, entries, zstd.stdin, signal, options);
     zstd.stdin.end();
   } catch (error) {
     zstd.stdin.destroy();
@@ -514,12 +552,12 @@ async function writeWindowsTarArchiveToZstd(cwd: string, entries: string[], arch
   if (code !== 0) throw new Error(`zstd archive compression failed with status ${code}: ${stderr.trim()}`);
 }
 
-async function writeWindowsTarArchiveToGzip(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, signal: AbortSignal): Promise<void> {
+async function writePortableTarArchiveToGzip(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, signal: AbortSignal, options?: ArchiveWriteOptions): Promise<void> {
   signal.throwIfAborted();
   const gzip = createGzip({ level: level === "normal" ? 9 : 1 });
   const output = createWriteStream(archivePath, { mode: 0o600 });
   const completion = pipeline(gzip, output, { signal });
-  const writing = writePortableTarArchiveToStream(cwd, entries, gzip, signal).then(() => { gzip.end(); });
+  const writing = writePortableTarArchiveToStream(cwd, entries, gzip, signal, options).then(() => { gzip.end(); });
   try {
     await Promise.all([writing, completion]);
   } catch (error) {
@@ -711,19 +749,19 @@ async function writeNonWindowsTarArchiveFile(
   return (await stat(archivePath)).size;
 }
 
-async function writeWindowsArchiveFile(
+async function writePortableArchiveFile(
   cwd: string,
   entries: string[],
   archivePath: string,
   level: ArchiveCompressionLevel,
-  write: typeof writeWindowsTarArchiveToZstd,
+  write: typeof writePortableTarArchiveToZstd,
   options?: ArchiveWriteOptions,
 ): Promise<number> {
   const timeoutController = new AbortController();
   const timeout = setTimeout(() => timeoutController.abort(), options?.commandTimeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS);
   const combined = linkAbortSignals(timeoutController.signal, options?.signal);
   try {
-    await write(cwd, entries, archivePath, level, combined.signal);
+    await write(cwd, entries, archivePath, level, combined.signal, options);
     return (await stat(archivePath)).size;
   } catch (error) {
     if (options?.signal?.aborted) throw abortReason(options.signal);
@@ -743,8 +781,8 @@ async function writeTarGzipArchiveFile(
   level: ArchiveCompressionLevel,
   options?: ArchiveWriteOptions,
 ): Promise<number> {
-  if (process.platform === "win32") {
-    return writeWindowsArchiveFile(cwd, entries, archivePath, level, writeWindowsTarArchiveToGzip, options);
+  if (process.platform === "win32" || options?.sources?.size) {
+    return writePortableArchiveFile(cwd, entries, archivePath, level, writePortableTarArchiveToGzip, options);
   }
 
   return writeNonWindowsTarArchiveFile(cwd, archivePath, listPath, () => createGzipCompressionTarget(archivePath, level), options);
@@ -758,8 +796,8 @@ async function writeZstdArchiveFile(
   level: ArchiveCompressionLevel,
   options?: ArchiveWriteOptions,
 ): Promise<number> {
-  if (process.platform === "win32") {
-    return writeWindowsArchiveFile(cwd, entries, archivePath, level, writeWindowsTarArchiveToZstd, options);
+  if (process.platform === "win32" || options?.sources?.size) {
+    return writePortableArchiveFile(cwd, entries, archivePath, level, writePortableTarArchiveToZstd, options);
   }
 
   return writeNonWindowsTarArchiveFile(cwd, archivePath, listPath, (env) => createZstdCompressionTarget(archivePath, env, level), options);
@@ -793,7 +831,8 @@ export async function createArchiveForTesting(
   signal?.throwIfAborted();
   const archiveInputs = resolveArchiveInputs(cwd, files);
   const wholeRepoSelection = isWholeRepoArchiveSelection(archiveInputs);
-  let expandedEntries = await resolveExpandedArchiveEntriesFromInputs(cwd, archiveInputs, options);
+  const expansion = await resolveExpandedArchiveEntriesFromInputs(cwd, archiveInputs, options);
+  let expandedEntries = expansion.entries;
   signal?.throwIfAborted();
   if (expandedEntries.length === 0) {
     throw new Error("Oracle archive inputs are empty after default exclusions");
@@ -806,10 +845,18 @@ export async function createArchiveForTesting(
   const autoPrunedPrefixes: ArchiveSizeBreakdownRow[] = [];
   let initialArchiveBytes: number | undefined;
   const probePath = join(listDir, `probe.${options?.archiveFormat ?? DEFAULT_ARCHIVE_FORMAT}`);
+  const writeOptions = { ...options, sources: expansion.sources };
+  const checkTargets = () => {
+    for (const [name, target] of expansion.guards) {
+      if (realpathSync(join(cwd, name)) !== target) throw new Error(`Archive input symlink changed during archiving: ${name}`);
+    }
+  };
   const build = async (level: ArchiveCompressionLevel) => {
     signal?.throwIfAborted();
-    const bytes = await writeArchiveFile(cwd, expandedEntries, level === "normal" ? archivePath : probePath, listPath, level, options);
+    checkTargets();
+    const bytes = await writeArchiveFile(cwd, expandedEntries, level === "normal" ? archivePath : probePath, listPath, level, writeOptions);
     signal?.throwIfAborted();
+    checkTargets();
     return bytes;
   };
 
@@ -817,7 +864,7 @@ export async function createArchiveForTesting(
     let archiveBytes = await build("normal");
     if (archiveBytes > maxBytes) {
       initialArchiveBytes = archiveBytes;
-      const entrySizes = await measureArchiveEntrySizes(cwd, expandedEntries);
+      const entrySizes = await measureArchiveEntrySizes(cwd, expandedEntries, expansion.sources);
       if (!wholeRepoSelection) {
         throw new Error(formatArchiveOversizeError({ archiveBytes, maxBytes, entrySizes, autoPrunedPrefixes, adaptivePruneMinBytes }));
       }
