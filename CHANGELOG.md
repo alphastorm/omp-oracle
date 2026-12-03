@@ -15,7 +15,7 @@ history is kept below the divider.
 - the ChatGPT preset proof and Oracle prompts support Oh My Pi's default tool commands as well as direct tool calls
 - explicitly named in-project symlinks include the target file or directory contents under the selected name
 - cap compressed Grok archives at 150 MB (150,000,000 bytes)
-- directory archives skip `.jks` and `.keystore` files and recognize `.env` credentials and templates in any letter case, including the `.env.defaults` template
+- directory archives skip `.jks`, `.keystore`, `.keychain`, and `.keychain-db` files, and file-name exclusions ignore letter case (`.PEM`, `.KEY`, `.ENV`), keeping `.env` templates such as `.env.defaults`
 - directory archive inputs now respect Git ignore rules, including in nested checkouts and initialized submodules; name an ignored path explicitly to include it
 - require `agent-browser` 0.45.0 or newer; preserve literal prompt text, distinguish snapshot hints from control labels, and recover native downloads from the job's own tab
 - the development baseline moves to `pi` 1.8.0 (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` `^1.8.0`), the floor upstream `pi-oracle` adopted in 0.7.43. Pi 1.8.0 pins patched `cross-spawn` (7.1.2) and `minimatch` (11.0.9) and pulls `ws` 8.23.1, so the development audit drops from five findings to none; `typebox` stays at 1.3.27, the copy Pi 1.8.0 pins. The published package does not change: the `pi` packages remain optional wildcard peers
@@ -28,6 +28,11 @@ history is kept below the divider.
 - show the cause and redacted output when a Crabbox target tool probe fails
 - remove local context archives when jobs fail or are cancelled before upload, including when a stale worker is reaped
 - isolate browser commands from project configuration and inherited driver settings that change output, actions, or the target session
+- archive `tar` ignores an inherited `TAR_OPTIONS`, so a `--dereference` there cannot pack the targets of links found inside a directory
+- Git-aware expansion never uses a repository at or above the home directory, such as a dotfiles checkout, for a project below it
+- cancelling a submission whose archive names a file link stops a compressor that ignores `SIGTERM`
+- a relative `AGENT_BROWSER_SOCKET_DIR` or `XDG_RUNTIME_DIR` is ignored, so the driver and Oracle's session cleanup use the same socket directory
+- a queued job that fails promotion removes its never-uploaded archive
 
 ## 0.4.16 - 2026-11-16
 

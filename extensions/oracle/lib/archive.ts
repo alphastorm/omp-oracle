@@ -7,7 +7,7 @@ import { execFile, spawn } from "node:child_process";
 import { addAbortListener, once } from "node:events";
 import { createReadStream, createWriteStream, realpathSync } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, posix, relative, sep } from "node:path";
 import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
@@ -91,15 +91,16 @@ const DEFAULT_ARCHIVE_EXCLUDED_DIR_NAMES_ANYWHERE = new Set([
   ".secrets",
 ]);
 const DEFAULT_ARCHIVE_EXCLUDED_DIR_NAMES_AT_REPO_ROOT = new Set(["coverage", "htmlcov", "tmp", "temp", ".tmp", "dist", "build", "out"]);
+// File-name rules compare lowercase names: a case-insensitive filesystem serves KEY.PEM as key.pem.
 const DEFAULT_ARCHIVE_EXCLUDED_FILES = new Set([
   ".coverage",
   ".git",
-  ".DS_Store",
+  ".ds_store",
   ".netrc",
   ".npmrc",
   ".pypirc",
   ".scratchpad.md",
-  "Thumbs.db",
+  "thumbs.db",
   "id_dsa",
   "id_ecdsa",
   "id_ed25519",
@@ -110,7 +111,7 @@ const DEFAULT_ARCHIVE_EXCLUDED_DATABASE_SUFFIXES = [".db", ".sqlite", ".sqlite3"
 const DEFAULT_ARCHIVE_EXCLUDED_SUFFIXES = [
   ...DEFAULT_ARCHIVE_EXCLUDED_DATABASE_SUFFIXES,
   ...DEFAULT_ARCHIVE_EXCLUDED_DATABASE_SUFFIXES.flatMap((suffix) => ["-wal", "-shm", "-journal"].map((sidecar) => `${suffix}${sidecar}`)),
-  ".jks", ".key", ".keystore", ".p12", ".pfx", ".pyc", ".pyd", ".pyo", ".pem", ".tsbuildinfo", ".tfstate",
+  ".jks", ".key", ".keychain", ".keychain-db", ".keystore", ".p12", ".pfx", ".pyc", ".pyd", ".pyo", ".pem", ".tsbuildinfo", ".tfstate",
 ];
 const DEFAULT_ARCHIVE_EXCLUDED_SUBSTRINGS = [".tfstate."];
 const DEFAULT_ARCHIVE_EXCLUDED_ENV_ALLOWLIST = new Set([".env.defaults", ".env.dist", ".env.example", ".env.sample", ".env.template"]);
@@ -228,11 +229,11 @@ function shouldExcludeArchivePath(relativePath: string, isDirectory: boolean, op
     if (getRelativeDepth(normalized) === 1 && DEFAULT_ARCHIVE_EXCLUDED_DIR_NAMES_AT_REPO_ROOT.has(name)) return true;
     return false;
   }
-  if (DEFAULT_ARCHIVE_EXCLUDED_FILES.has(name)) return true;
   const lower = name.toLowerCase();
+  if (DEFAULT_ARCHIVE_EXCLUDED_FILES.has(lower)) return true;
   if (lower === ".env" || (lower.startsWith(".env.") && !DEFAULT_ARCHIVE_EXCLUDED_ENV_ALLOWLIST.has(lower))) return true;
-  if (DEFAULT_ARCHIVE_EXCLUDED_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
-  if (DEFAULT_ARCHIVE_EXCLUDED_SUBSTRINGS.some((needle) => name.includes(needle))) return true;
+  if (DEFAULT_ARCHIVE_EXCLUDED_SUFFIXES.some((suffix) => lower.endsWith(suffix))) return true;
+  if (DEFAULT_ARCHIVE_EXCLUDED_SUBSTRINGS.some((needle) => lower.includes(needle))) return true;
   return false;
 }
 
@@ -261,6 +262,9 @@ async function archiveGit(cwd: string, args: string[], options?: ArchiveWriteOpt
   for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
   env.GIT_OPTIONAL_LOCKS = "0";
   env.GIT_TERMINAL_PROMPT = "0";
+  // Like the project-root walk, never adopt a repository at or above the home directory, such as a dotfiles checkout.
+  const home = homedir();
+  if (home) env.GIT_CEILING_DIRECTORIES = home;
   const listing = await new Promise<string | undefined>((resolve) => {
     let stdout: string | undefined;
     const child = execFile("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", ...args], {
@@ -524,11 +528,19 @@ async function writePortableTarArchiveToZstd(cwd: string, entries: string[], arc
     cwd,
     env: scrubbedEnv,
     stdio: ["pipe", "ignore", "pipe"],
-    signal,
   });
+  // The extension's TypeScript lib predates Promise.withResolvers.
   const closed = new Promise<number | null>((resolve) => zstd.once("close", resolve));
+  let killTimer: NodeJS.Timeout | undefined;
+  // Same escalation as the system-tar writer: a compressor that ignores SIGTERM is killed after the grace period.
+  const terminate = () => {
+    if (killTimer) return;
+    zstd.kill("SIGTERM");
+    killTimer = setTimeout(() => zstd.kill("SIGKILL"), ARCHIVE_COMMAND_KILL_GRACE_MS);
+    killTimer.unref?.();
+  };
+  const abort = addAbortListener(signal, terminate);
   let compressionError: Error | undefined;
-  // spawn emits an error on abort, including while the tar stream is still being written.
   zstd.on("error", (error) => {
     compressionError = error;
     zstd.stdin.destroy(error);
@@ -539,17 +551,23 @@ async function writePortableTarArchiveToZstd(cwd: string, entries: string[], arc
     stderr += String(chunk);
   });
   try {
-    await writePortableTarArchiveToStream(cwd, entries, zstd.stdin, signal, options);
-    zstd.stdin.end();
-  } catch (error) {
-    zstd.stdin.destroy();
-    zstd.kill();
-    await closed;
-    throw error;
+    try {
+      await writePortableTarArchiveToStream(cwd, entries, zstd.stdin, signal, options);
+      zstd.stdin.end();
+    } catch (error) {
+      zstd.stdin.destroy();
+      terminate();
+      await closed;
+      throw error;
+    }
+    const code = await closed;
+    signal.throwIfAborted();
+    if (compressionError) throw compressionError;
+    if (code !== 0) throw new Error(`zstd archive compression failed with status ${code}: ${stderr.trim()}`);
+  } finally {
+    abort[Symbol.dispose]();
+    clearTimeout(killTimer);
   }
-  const code = await closed;
-  if (compressionError) throw compressionError;
-  if (code !== 0) throw new Error(`zstd archive compression failed with status ${code}: ${stderr.trim()}`);
 }
 
 async function writePortableTarArchiveToGzip(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, signal: AbortSignal, options?: ArchiveWriteOptions): Promise<void> {
@@ -628,6 +646,8 @@ async function writeNonWindowsTarArchiveFile(
   signal?.throwIfAborted();
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const scrubbedEnv = sweetCookieSafeStoragePasswordScrubbedEnv();
+    // GNU tar prepends TAR_OPTIONS to its arguments; an inherited --dereference would archive link targets.
+    delete scrubbedEnv.TAR_OPTIONS;
     const tarArgs = ["--null", "--no-recursion", "-cf", "-", "-C", cwd, "-T", basename(listPath)];
     const tar = spawn(process.env.PI_ORACLE_TEST_TAR_BIN ?? "tar", tarArgs, {
       cwd: dirname(listPath),

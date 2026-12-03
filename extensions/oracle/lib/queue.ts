@@ -3,6 +3,7 @@
 // Scope: Extension-side queue orchestration only; shared promotion primitives live in extensions/oracle/shared and worker-side autonomous promotion stays in run-job.mjs.
 // Usage: Imported by oracle tools/commands when queued jobs may advance after submission or cancellation.
 // Invariants/Assumptions: Queue promotion runs under the global admission lock and only promotes jobs with durable archives and acquired runtime/conversation leases.
+import { rm } from "node:fs/promises";
 import {
   buildConversationLeaseMetadata,
   buildRuntimeLeaseMetadata,
@@ -14,7 +15,7 @@ import {
 import { transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
 import { loadOracleConfig } from "./config.js";
 import { withLock } from "./locks.js";
-import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, spawnWorker, terminateWorkerPid, updateJob, type OracleJob } from "./jobs.js";
+import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, shouldRemoveJobArchive, spawnWorker, terminateWorkerPid, updateJob, type OracleJob } from "./jobs.js";
 import { cleanupRuntimeArtifacts, releaseRuntimeLease, tryAcquireConversationLease, tryAcquireRuntimeLease } from "./runtime.js";
 import { sharedBrowserCleanupFields } from "../shared/managed-browser-helpers.mjs";
 import { primeProcessStartedAt } from "../shared/process-helpers.mjs";
@@ -135,6 +136,11 @@ export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueue
       }).catch(() => ({ attempted: [], warnings: [] }));
       if (cleanupReport.warnings.length > 0) {
         await appendCleanupWarnings(job.id, cleanupReport.warnings, at).catch(() => undefined);
+      }
+      // A queued job that failed promotion never uploads; remove its archive like any job that ends before upload.
+      const settled = readJob(job.id);
+      if (settled && isTerminalOracleJob(settled) && shouldRemoveJobArchive(settled)) {
+        await rm(settled.archivePath, { force: true }).catch(() => undefined);
       }
     },
   });

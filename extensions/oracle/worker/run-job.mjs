@@ -541,6 +541,11 @@ async function promoteQueuedJobsAfterCleanup() {
           return;
         }
 
+        // Nothing was spawned, so cleanupRuntime never ran: a failed queued job never uploads its archive.
+        const settled = readAnyJob(job.id);
+        if (settled && TERMINAL_ORACLE_JOB_STATUSES.includes(settled.status) && shouldRemoveJobArchive(settled)) {
+          await rm(settled.archivePath, { force: true }).catch(() => undefined);
+        }
         await releaseLease(ORACLE_STATE_DIR, "conversation", job.conversationId).catch(() => undefined);
         await releaseLease(ORACLE_STATE_DIR, "runtime", job.runtimeId).catch(() => undefined);
       },

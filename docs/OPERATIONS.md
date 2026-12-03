@@ -590,7 +590,7 @@ Earlier releases could leave conversation URLs in `<session>.target` files under
 
 1. Run `/oracle-status` and confirm no Oracle jobs or `/oracle-auth` runs are active.
 2. Run `agent-browser session list` in a shell, and stop immediately if that command fails.
-3. Locate the driver socket directory: `AGENT_BROWSER_SOCKET_DIR`, else `XDG_RUNTIME_DIR/agent-browser`, else `~/.agent-browser` (or `agent-browser` under the system temporary directory only when no home directory exists); if `AGENT_BROWSER_NAMESPACE` is set, open its sanitized `namespaces/<namespace>/run` subdirectory.
+3. Locate the driver socket directory: an absolute `AGENT_BROWSER_SOCKET_DIR`, else an absolute `XDG_RUNTIME_DIR` plus `agent-browser`, else `~/.agent-browser` (or `agent-browser` under the system temporary directory only when no home directory exists); if `AGENT_BROWSER_NAMESPACE` is set, open its sanitized `namespaces/<namespace>/run` subdirectory.
 4. For each old Oracle session (`<sessionPrefix>-auth` or `<sessionPrefix>-<runtimeId>`) that is **not** listed by `agent-browser session list`, remove only `<session>.config` and `<session>.target` in that directory; never remove listed sessions, another tool's files, or whole driver directories.
 
 ### Do not drive the managed Chrome while jobs run
@@ -795,9 +795,9 @@ Set these variables in the environment of `omp` or `pi` when overriding paths, d
 | `PI_ORACLE_AUTH_COOKIE_READ_TIMEOUT_MS` | `30000` | `/oracle-auth` cookie read timeout in ms |
 | `PI_CODING_AGENT_DIR` | Host agent dir (`~/.pi/agent` fallback) | Overrides the host agent dir (`~/.omp/agent` or `~/.pi/agent`) for config, profiles, and trust |
 | `AGENT_BROWSER_PATH` | Homebrew, `/usr/local/bin`, or `PATH` | Overrides the `agent-browser` executable path (`/opt/homebrew/bin/agent-browser` checked first) |
-| `AGENT_BROWSER_SOCKET_DIR` | `XDG_RUNTIME_DIR/agent-browser` or `~/.agent-browser` | Explicit `agent-browser` socket and session-sidecar directory |
+| `AGENT_BROWSER_SOCKET_DIR` | `XDG_RUNTIME_DIR/agent-browser` or `~/.agent-browser` | Explicit `agent-browser` socket and session-sidecar directory; Oracle ignores a relative path |
 | `AGENT_BROWSER_NAMESPACE` | Unset | Scopes driver sockets and sidecars under `namespaces/<namespace>/run` |
-| `XDG_RUNTIME_DIR` | OS session runtime dir | Fallback parent for `agent-browser` sockets when `AGENT_BROWSER_SOCKET_DIR` is unset |
+| `XDG_RUNTIME_DIR` | OS session runtime dir | Fallback parent for `agent-browser` sockets when `AGENT_BROWSER_SOCKET_DIR` is unset; Oracle ignores a relative path |
 | `XDG_CONFIG_HOME` | `~/.config` | Linux config root searched when auto-detecting browser profiles |
 | `SWEET_COOKIE_LINUX_KEYRING` | Unset | Sweet Cookie Linux keyring backend (`gnome`, `kwallet`, or `basic`) |
 | `SWEET_COOKIE_*_SAFE_STORAGE_PASSWORD` | Unset | One-run safe-storage password override (`CHROME`, `CHROMIUM`, `BRAVE`, `EDGE`); scrubbed from subprocesses |

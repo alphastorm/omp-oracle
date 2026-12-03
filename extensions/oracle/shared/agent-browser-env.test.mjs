@@ -47,3 +47,15 @@ test("driver ignores project, routing, policy and output settings; honors only t
     await assert.rejects(read, /private directory/);
   }
 });
+
+test("driver never receives a relative socket directory its private working directory would reinterpret", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "oracle-driver-socket-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const env = { ...process.env, HOME: home, USERPROFILE: home, PI_ORACLE_STATE_DIR: join(home, "state"),
+    AGENT_BROWSER_SOCKET_DIR: "sockets", XDG_RUNTIME_DIR: "run" };
+  const runner = createAgentBrowserRunner({ binary: process.execPath, baseArgs: () => [], connectionCheckEnabled: () => false, shuttingDown: () => false });
+  const observed = JSON.parse((await runner.run(["-e",
+    "console.log(JSON.stringify({ socket: process.env.AGENT_BROWSER_SOCKET_DIR ?? null, runtime: process.env.XDG_RUNTIME_DIR ?? null }))",
+  ], { env })).stdout);
+  assert.deepEqual(observed, { socket: null, runtime: null });
+});
