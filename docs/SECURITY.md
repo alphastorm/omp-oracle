@@ -18,7 +18,7 @@ On ChatGPT, the detached job worker compares the normalized character length and
 
 ### Default exclusions
 
-When `oracle_submit` expands a whole-repo `.` selection or a directory input, it leaves out default exclusions (paths skipped automatically by directory or file name):
+When `oracle_submit` expands `.` or a directory in a Git worktree, it selects existing tracked files and untracked files not ignored by Git. Nested checkouts and initialized submodules use their own ignore rules; uninitialized submodules contribute nothing. Outside Git, or if Git is missing, refuses the listing or times out, Oracle walks the directory instead. **That fallback can include Git-ignored files.** Both methods apply the following default name exclusions:
 
 - Directories excluded anywhere in the tree: `.git`, `.hg`, `.svn`, `.pi`, `.omp`, `.oracle-context`, `.cursor`, `.artifacts`, `.crabbox`, `node_modules`, `target`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `.nox`, `.hypothesis`, `.next`, `.nuxt`, `.svelte-kit`, `.turbo`, `.parcel-cache`, `.cache`, `.gradle`, `.terraform`, `DerivedData`, `.build`, `.pnpm-store`, `.serverless`, `.aws-sam`, `secrets`, `.secrets`, and `.yarn/cache`.
 - Directories excluded at the project root: `coverage`, `htmlcov`, `tmp`, `temp`, `.tmp`, `dist`, `build`, and `out`.
@@ -30,11 +30,11 @@ When a whole-repo `.` archive exceeds the upload ceiling after default exclusion
 
 Default exclusions match directory and file names during directory expansion; they do not inspect file contents or block explicitly named paths:
 
-- An explicitly named input is archived as named: passing a file explicitly includes it even when its name matches a default exclusion, and passing an excluded directory explicitly (such as `.git`) archives its entire subtree. Pass a diff bundle file rather than `.git` when a request needs Git history.
+- Naming a file includes it even if Git ignores it or its name is excluded. Naming a Git-ignored directory includes its subtree subject to the default name exclusions; naming a directory whose own name is excluded (such as `.git`) includes its entire subtree without filtering. Pass a diff bundle file rather than `.git` when a request needs Git history.
 - Archive inputs resolve against the project root, not the working directory. Walking up from the working directory, Oracle takes the nearest directory that holds the host's config directory (`.omp` on Oh My Pi, `.pi` on `pi`) or an `AGENTS.md` file, and stops at the Git root; with no such marker it takes the Git root. Running from a subdirectory can therefore archive sibling paths inside that root.
 - The walk stops below the home directory, where the host keeps its own `.omp` or `.pi`: from a directory under it, neither the home directory, a directory above it, nor the filesystem root becomes the project root. Outside a Git repository and with no marker on the way, the project root is the working directory.
 - A session started in the home directory, above it, or at the filesystem root keeps that directory as the project root, and `oracle_submit` refuses a whole-repo `.` archive of it with `archive_input_too_broad`. Name the paths to archive instead.
-- Before a job is created, `oracle_submit` rejects non-existent inputs with `archive_input_missing`, paths lexically outside the project root with `archive_input_outside_project`, and explicit inputs whose `realpath` escapes the project root with `archive_input_symlink_escape`. Symlinks encountered inside an expanded directory are packed as symlink entries without following or re-checking their targets.
+- Before a job is created, `oracle_submit` rejects non-existent inputs with `archive_input_missing`, paths lexically outside the project root with `archive_input_outside_project`, and explicit inputs whose `realpath` escapes the project root with `archive_input_symlink_escape`. A symlink encountered inside an expanded directory is packed only as a link, even if its target is ignored; the link itself does not add the target's contents.
 - Default exclusions do not catch every secret: credentials stored under custom file names or inline in source code are included unless you pass narrower `files` paths that omit them. Review [`extensions/oracle/lib/archive.ts`](../extensions/oracle/lib/archive.ts) and [`prompts/oracle.md`](../prompts/oracle.md) before running on private or regulated code.
 
 ## Provider credentials

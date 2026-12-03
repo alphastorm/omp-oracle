@@ -3,8 +3,8 @@
 // Scope: Archive construction only; tool orchestration, job admission, and worker execution live in sibling modules.
 // Usage: Imported by oracle_submit and sanity tests to keep archive behavior provider-aware and regression-testable.
 // Invariants/Assumptions: Archive entries are project-relative paths already validated through resolveArchiveInputs, and archive subprocesses must not inherit browser safe-storage secrets.
-import { spawn } from "node:child_process";
-import { once } from "node:events";
+import { execFile, spawn } from "node:child_process";
+import { addAbortListener, once } from "node:events";
 import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -24,7 +24,12 @@ const DEFAULT_ARCHIVE_FORMAT = DEFAULT_ARCHIVE_PLAN.archiveFormat;
 const DEFAULT_MAX_ARCHIVE_BYTES = DEFAULT_ARCHIVE_PLAN.maxArchiveBytes;
 const BOUNDARY_SLACK = 0.10;
 type ArchiveCompressionLevel = "normal" | "probe";
-type ArchiveWriteOptions = { commandTimeoutMs?: number; archiveFormat?: OracleArchiveFormat; signal?: AbortSignal };
+type ArchiveWriteOptions = {
+  commandTimeoutMs?: number;
+  archiveFormat?: OracleArchiveFormat;
+  signal?: AbortSignal;
+  sources?: ReadonlyMap<string, string>;
+};
 
 function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
@@ -87,6 +92,7 @@ const DEFAULT_ARCHIVE_EXCLUDED_DIR_NAMES_ANYWHERE = new Set([
 const DEFAULT_ARCHIVE_EXCLUDED_DIR_NAMES_AT_REPO_ROOT = new Set(["coverage", "htmlcov", "tmp", "temp", ".tmp", "dist", "build", "out"]);
 const DEFAULT_ARCHIVE_EXCLUDED_FILES = new Set([
   ".coverage",
+  ".git",
   ".DS_Store",
   ".env",
   ".netrc",
@@ -247,50 +253,116 @@ async function shouldExcludeArchiveChild(
   return shouldExcludeArchivePath(relativePath, isDirectoryLike, options);
 }
 
-async function expandArchiveEntries(cwd: string, relativePath: string, options?: { forceIncludeSubtree?: boolean; signal?: AbortSignal }): Promise<string[]> {
+async function archiveGit(cwd: string, args: string[], options?: ArchiveWriteOptions): Promise<string | undefined> {
   const signal = options?.signal;
   signal?.throwIfAborted();
-  const normalized = posix.normalize(relativePath).replace(/^\.\//, "");
-  if (normalized === ".") {
-    const children = await readdir(cwd, { withFileTypes: true });
-    const results: string[] = [];
-    for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
-      signal?.throwIfAborted();
-      const childRelative = child.name;
-      if (await shouldExcludeArchiveChild(join(cwd, childRelative), childRelative, child)) continue;
-      if (child.isDirectory()) appendArchiveEntries(results, await expandArchiveEntries(cwd, childRelative, options));
-      else results.push(childRelative);
+  const env = sweetCookieSafeStoragePasswordScrubbedEnv();
+  for (const key of Object.keys(env)) if (/^GIT_/i.test(key)) delete env[key];
+  env.GIT_OPTIONAL_LOCKS = "0";
+  env.GIT_TERMINAL_PROMPT = "0";
+  const listing = await new Promise<string | undefined>((resolve) => {
+    let stdout: string | undefined;
+    const child = execFile("git", ["-c", "core.fsmonitor=false", "-c", "core.quotePath=false", ...args], {
+      cwd, env, killSignal: "SIGKILL", timeout: 60_000, maxBuffer: 64 * 1024 * 1024, encoding: "utf8",
+    }, (error, output) => {
+      if (!error) stdout = output;
+    });
+    // execFile's killSignal covers its timeout, not AbortSignal cancellation.
+    const abort = signal && addAbortListener(signal, () => child.kill("SIGKILL"));
+    child.once("close", () => {
+      abort?.[Symbol.dispose]();
+      resolve(stdout);
+    });
+  });
+  signal?.throwIfAborted();
+  return listing;
+}
+
+async function lstatIfPresent(path: string) {
+  try { return await lstat(path); }
+  catch (error) {
+    if (getErrorCode(error) === "ENOENT" || getErrorCode(error) === "ENOTDIR") return undefined;
+    throw error;
+  }
+}
+
+async function awaitArchiveExpansion<T>(work: Promise<T>[], signal?: AbortSignal): Promise<T[]> {
+  try {
+    return await Promise.all(work);
+  } catch (error) {
+    if (signal?.aborted) {
+      // Parallel named inputs and nested checkouts can each have a Git child.
+      await Promise.allSettled(work);
+      signal.throwIfAborted();
     }
-    return results;
+    throw error;
   }
+}
 
-  const absolute = join(cwd, normalized);
-  const entry = await lstat(absolute);
-  if (!entry.isDirectory()) return [normalized];
-  if (shouldExcludeArchivePath(normalized, true, { forceInclude: options?.forceIncludeSubtree })) return [];
-
-  const children = await readdir(absolute, { withFileTypes: true });
+async function expandDirectory(cwd: string, input: string, forceInclude: boolean, options?: ArchiveWriteOptions): Promise<string[]> {
   const results: string[] = [];
-  for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
-    signal?.throwIfAborted();
-    const childRelative = posix.join(normalized, child.name);
-    if (await shouldExcludeArchiveChild(join(cwd, childRelative), childRelative, child, { forceInclude: options?.forceIncludeSubtree })) continue;
-    if (child.isDirectory()) appendArchiveEntries(results, await expandArchiveEntries(cwd, childRelative, options));
-    else results.push(childRelative);
+  // Only the explicitly selected directory bypasses Git. A nested repository has its own index and ignores.
+  const namedIgnored = !forceInclude && input !== "." && await archiveGit(dirname(join(cwd, input)), ["check-ignore", "-q", "--", `./${posix.basename(input)}`], options) !== undefined;
+  async function walk(dir: string, tryGit: boolean): Promise<void> {
+    options?.signal?.throwIfAborted();
+    const absolute = join(cwd, dir);
+    const listing = tryGit ? await archiveGit(absolute, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], options) : undefined;
+    if (listing === undefined) {
+      for (const child of await readdir(absolute, { withFileTypes: true })) {
+        options?.signal?.throwIfAborted();
+        const path = posix.join(dir, child.name);
+        if (await shouldExcludeArchiveChild(join(cwd, path), path, child, { forceInclude })) continue;
+        if (child.isDirectory()) await walk(path, !forceInclude && !!await lstatIfPresent(join(cwd, path, ".git")));
+        else results.push(path);
+      }
+      return;
+    }
+
+    // The index can still name descendants of a deleted directory or one replaced by a link.
+    // Check each distinct parent once; never descend through a link seen during expansion.
+    const directories = new Map<string, Promise<boolean>>();
+    function includedParent(dirPath: string): Promise<boolean> {
+      if (dirPath === dir) return Promise.resolve(true);
+      let included = directories.get(dirPath);
+      if (!included) {
+        included = (async () => !shouldExcludeArchivePath(dirPath, true)
+          && await includedParent(posix.dirname(dirPath))
+          && (await lstatIfPresent(join(cwd, dirPath)))?.isDirectory() === true)();
+        directories.set(dirPath, included);
+      }
+      return included;
+    }
+    const names = listing.split("\0");
+    async function collect(name: string) {
+      if (!name) return;
+      const path = posix.join(dir, name.replace(/\/$/, ""));
+      if (!await includedParent(posix.dirname(path))) return;
+      const absolutePath = join(cwd, path);
+      const child = await lstatIfPresent(absolutePath);
+      if (!child || await shouldExcludeArchiveChild(absolutePath, path, child)) return;
+      if (!child.isDirectory()) results.push(path);
+      else if (await lstatIfPresent(join(absolutePath, ".git"))) await walk(path, true);
+    }
+    for (let start = 0; start < names.length; start += 64) {
+      options?.signal?.throwIfAborted();
+      await awaitArchiveExpansion(names.slice(start, start + 64).map(collect), options?.signal);
+    }
   }
+  await walk(input, !forceInclude && !namedIgnored);
   return results;
 }
 
 async function resolveExpandedArchiveEntriesFromInputs(
   cwd: string,
   entries: Array<{ absolute: string; relative: string }>,
-  signal?: AbortSignal,
+  options?: ArchiveWriteOptions,
 ): Promise<string[]> {
-  const expandedGroups = await Promise.all(entries.map(async (entry) => {
+  const expandedGroups = await awaitArchiveExpansion(entries.map(async (entry) => {
+    options?.signal?.throwIfAborted();
     const statEntry = await lstat(entry.absolute);
-    const forceIncludeSubtree = statEntry.isDirectory() && entry.relative !== "." && shouldExcludeArchivePath(entry.relative, true);
-    return expandArchiveEntries(cwd, entry.relative, { forceIncludeSubtree, signal });
-  }));
+    if (!statEntry.isDirectory()) return [entry.relative];
+    return expandDirectory(cwd, entry.relative, shouldExcludeArchivePath(entry.relative, true), options);
+  }), options?.signal);
   return Array.from(new Set(mergeArchiveEntryGroups(expandedGroups))).sort();
 }
 
@@ -518,7 +590,7 @@ async function writeNonWindowsTarArchiveFile(
   signal?.throwIfAborted();
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const scrubbedEnv = sweetCookieSafeStoragePasswordScrubbedEnv();
-    const tarArgs = ["--null", "-cf", "-", "-C", cwd, "-T", basename(listPath)];
+    const tarArgs = ["--null", "--no-recursion", "-cf", "-", "-C", cwd, "-T", basename(listPath)];
     const tar = spawn(process.env.PI_ORACLE_TEST_TAR_BIN ?? "tar", tarArgs, {
       cwd: dirname(listPath),
       env: scrubbedEnv,
@@ -721,7 +793,7 @@ export async function createArchiveForTesting(
   signal?.throwIfAborted();
   const archiveInputs = resolveArchiveInputs(cwd, files);
   const wholeRepoSelection = isWholeRepoArchiveSelection(archiveInputs);
-  let expandedEntries = await resolveExpandedArchiveEntriesFromInputs(cwd, archiveInputs, signal);
+  let expandedEntries = await resolveExpandedArchiveEntriesFromInputs(cwd, archiveInputs, options);
   signal?.throwIfAborted();
   if (expandedEntries.length === 0) {
     throw new Error("Oracle archive inputs are empty after default exclusions");
@@ -734,7 +806,12 @@ export async function createArchiveForTesting(
   const autoPrunedPrefixes: ArchiveSizeBreakdownRow[] = [];
   let initialArchiveBytes: number | undefined;
   const probePath = join(listDir, `probe.${options?.archiveFormat ?? DEFAULT_ARCHIVE_FORMAT}`);
-  const build = (level: ArchiveCompressionLevel) => writeArchiveFile(cwd, expandedEntries, level === "normal" ? archivePath : probePath, listPath, level, options);
+  const build = async (level: ArchiveCompressionLevel) => {
+    signal?.throwIfAborted();
+    const bytes = await writeArchiveFile(cwd, expandedEntries, level === "normal" ? archivePath : probePath, listPath, level, options);
+    signal?.throwIfAborted();
+    return bytes;
+  };
 
   try {
     let archiveBytes = await build("normal");

@@ -392,6 +392,8 @@ Agents call five tools; provider parameters normalize `"chatgpt"`, `"chat-gpt"`,
 | `followUpJobId` | Optional | Completed job id | Continues an earlier completed Oracle job in the current project |
 | `chatGptConversationId` | Optional | ChatGPT id or `https://chatgpt.com/c/...` URL | Continues a ChatGPT thread; mutually exclusive with `followUpJobId` |
 
+For `files: ["."]` or a directory, Git-ignored files are skipped when Git can list the worktree. Name an ignored file or directory to include it. See [Default exclusions](SECURITY.md#default-exclusions) for the built-in filters and non-Git fallback.
+
 Cancelling the tool call before it queues the job or starts a worker returns `submit_aborted`. If a job record was already written, it is marked `cancelled` and returned. Once queued or launched, the job continues independently; use `oracle_cancel` to stop it.
 
 `oracle_read` reads saved job status and up to `4000` characters of `response.md`, or recollects a completed job or timed-out ChatGPT chat reply:

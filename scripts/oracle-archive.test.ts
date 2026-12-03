@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import test from "node:test";
+import { delimiter, dirname, join } from "node:path";
+import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 
 function incompressibleBytes(bytes: number, seed: string): Buffer {
@@ -120,4 +120,151 @@ setTimeout(() => process.exit(0), 3200);
       await rejected;
     }
   });
+});
+
+async function projectFixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), "oracle-archive-rules-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const cwd = join(root, "project");
+  await mkdir(cwd);
+  const put = async (path: string, content = "fixture") => {
+    await mkdir(dirname(join(cwd, path)), { recursive: true });
+    await writeFile(join(cwd, path), content);
+  };
+  const git = (dir: string, ...args: string[]) => execFileSync("git", [
+    "-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false",
+    "-c", "core.hooksPath=/dev/null", "-c", "protocol.file.allow=always", "-C", dir, ...args,
+  ], { stdio: "pipe" });
+  const { resolveExpandedArchiveEntries: expand } = await import("../extensions/oracle/lib/archive.ts");
+  return { cwd, root, put, git, expand };
+}
+
+test("directory expansion uses Git's index and nested ignore rules; named paths override ignores", async (t) => {
+  const { cwd, root, put, git, expand } = await projectFixture(t);
+  git(cwd, "init", "-q");
+  await put(".gitignore", "generated/\n*.local\n");
+  await put("src/.gitignore", "*.bin\n!keep.bin\n");
+  for (const name of ["generated/work", "generated/secret.key", "notes.local", "tracked.local", "removed",
+    "src/skip.bin", "src/keep.bin", "src/live.txt", "src/node_modules/pkg/index.js"]) await put(name);
+  git(cwd, "add", "-f", "tracked.local", "removed");
+  await rm(join(cwd, "removed"));
+  // Neither an inherited index nor a worktree fsmonitor command may change what is selected.
+  const marker = join(root, "fsmonitor-ran");
+  const monitor = join(root, "monitor");
+  await writeFile(monitor, `#!/bin/sh\ntouch '${marker}'\n`, { mode: 0o700 });
+  git(cwd, "config", "core.fsmonitor", monitor);
+  const old = process.env.GIT_DIR;
+  process.env.GIT_DIR = join(root, "not-the-repo");
+  t.after(() => { if (old === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = old; });
+  assert.deepEqual(await expand(cwd, ["."]), [".gitignore", "src/.gitignore", "src/keep.bin", "src/live.txt", "tracked.local"]);
+  assert.deepEqual(await expand(cwd, ["src"]), ["src/.gitignore", "src/keep.bin", "src/live.txt"]);
+  assert.deepEqual(await expand(cwd, ["generated", "notes.local"]), ["generated/work", "notes.local"]);
+  await assert.rejects(stat(marker), { code: "ENOENT" });
+});
+
+test("nested repositories use their own ignores in Git and non-Git projects", async (t) => {
+  const { cwd, put, git, expand } = await projectFixture(t);
+  await put("outer.txt");
+  await put("vendor/sub/.gitignore", "ignored.bin\n");
+  await put("vendor/sub/src.txt");
+  await put("vendor/sub/ignored.bin");
+  const nested = join(cwd, "vendor/sub");
+  git(nested, "init", "-q");
+  const expected = ["outer.txt", "vendor/sub/.gitignore", "vendor/sub/src.txt"];
+  assert.deepEqual(await expand(cwd, ["."]), expected);
+  git(cwd, "init", "-q");
+  assert.deepEqual(await expand(cwd, ["."]), expected);
+});
+
+test("initialized submodules use their index; uninitialized gitlinks add no entries", async (t) => {
+  const { cwd, root, git, expand } = await projectFixture(t);
+  const origin = join(root, "origin");
+  await mkdir(origin);
+  git(origin, "init", "-q");
+  await writeFile(join(origin, ".gitignore"), "ignored.bin\n");
+  await writeFile(join(origin, "kept.txt"), "tracked");
+  git(origin, "add", ".");
+  git(origin, "commit", "-qm", "fixture");
+  git(cwd, "init", "-q");
+  git(cwd, "submodule", "add", "-q", origin, "deps/mod");
+  git(cwd, "commit", "-qm", "fixture");
+  await writeFile(join(cwd, "deps/mod/ignored.bin"), "private");
+  assert.deepEqual(await expand(cwd, ["."]), [".gitmodules", "deps/mod/.gitignore", "deps/mod/kept.txt"]);
+  const clone = join(root, "without-submodule");
+  git(root, "clone", "-q", "--no-recurse-submodules", cwd, clone);
+  assert.deepEqual(await expand(clone, ["."]), [".gitmodules"]);
+});
+
+test("Git index paths do not traverse directories replaced by symlinks", { skip: process.platform === "win32" }, async (t) => {
+  const { cwd, root, git, put, expand } = await projectFixture(t);
+  git(cwd, "init", "-q");
+  await put("docs/notes.txt");
+  git(cwd, "add", "docs");
+  await rm(join(cwd, "docs"), { recursive: true });
+  await writeFile(join(root, "notes.txt"), "not project content");
+  await symlink(root, join(cwd, "docs"));
+  assert.deepEqual(await expand(cwd, ["."]), ["docs"]);
+});
+
+test("aborting an in-flight Git listing reaps the child and leaves no archive", { skip: process.platform === "win32", timeout: 8_000 }, async (t) => {
+  const { cwd, root, git, put } = await projectFixture(t);
+  git(cwd, "init", "-q");
+  await put("kept.txt");
+  const pidFile = join(root, "git-pid");
+  const finished = join(root, "git-finished");
+  const archive = join(root, "context.tar.gz");
+  await writeFile(join(root, "git"), `#!${process.execPath}
+const { writeFileSync } = require("node:fs");
+if (!process.argv.includes("ls-files")) process.exit(1);
+process.on("SIGTERM", () => {});
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setTimeout(() => {
+  writeFileSync(${JSON.stringify(finished)}, "");
+  process.stdout.write("kept.txt\\0");
+}, 2000);
+`, { mode: 0o700 });
+  const oldPath = process.env.PATH;
+  process.env.PATH = `${root}${delimiter}${oldPath ?? ""}`;
+  t.after(() => { if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath; });
+  const { createArchive } = await import("../extensions/oracle/lib/archive.ts");
+  const controller = new AbortController();
+  const reason = new Error("stop during Git listing");
+  const rejected = assert.rejects(createArchive(cwd, ["."], archive, undefined, "tar.gz", { signal: controller.signal }),
+    (error) => error === reason);
+  void rejected.catch(() => undefined);
+  let pid = 0;
+  try {
+    for (let i = 0; i < 200 && !pid; i++) {
+      pid = Number(await readFile(pidFile, "utf8").catch((error) => {
+        if (error.code !== "ENOENT") throw error;
+        return "";
+      }));
+      if (!pid) await sleep(10);
+    }
+    assert.ok(pid, "the slow Git listing must have started");
+    controller.abort(reason);
+    await rejected;
+    assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+    pid = 0;
+    await assert.rejects(stat(finished), { code: "ENOENT" });
+    await assert.rejects(stat(archive), { code: "ENOENT" });
+  } finally {
+    controller.abort(reason);
+    if (pid) {
+      try { process.kill(pid, "SIGKILL"); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+    }
+    await rejected;
+  }
+});
+
+test("an aborted Git listing does not fall back to archiving ignored files", async (t) => {
+  const { cwd, root, git, put } = await projectFixture(t);
+  git(cwd, "init", "-q");
+  await put("kept.txt");
+  const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
+  const error = new Error("stop before listing");
+  await assert.rejects(createArchiveForTesting(cwd, ["."], join(root, "out.tar.gz"), {
+    archiveFormat: "tar.gz", signal: AbortSignal.abort(error),
+  }), (reason) => reason === error);
 });
