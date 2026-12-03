@@ -90,7 +90,7 @@ If the upstream `pi-oracle` package is installed, remove it first (`omp plugin u
 - macOS, Linux, or Windows native, with Node.js `22.19.0` or newer.
 - A saved Oh My Pi or `pi` session. A `--no-session` run shows `oracle: unavailable` in the session footer.
 - Google Chrome, Chromium, or another Chromium-family browser, signed in to ChatGPT or Grok in the profile you plan to use.
-- `agent-browser` `0.41.2` or newer and `tar` on `PATH`; `zstd` for ChatGPT archives; on macOS, `cp` on `PATH` or `PI_ORACLE_CP_PATH`.
+- `agent-browser` `0.45.0` or newer and `tar` on `PATH`; `zstd` for ChatGPT archives; on macOS, `cp` on `PATH` or `PI_ORACLE_CP_PATH`.
 - On Linux, `secret-tool` (GNOME) or `kwallet-query` and `dbus-send` (KDE) to read encrypted Chromium cookies, unless you set a safe-storage password; see [Linux cookie sources](docs/OPERATIONS.md#linux).
 
 Exact host, platform, and provider support is in [Compatibility](docs/COMPATIBILITY.md). If a tool is missing, see [A local dependency is missing](docs/OPERATIONS.md#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing).

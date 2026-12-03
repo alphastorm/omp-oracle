@@ -4,5 +4,6 @@ USER root
 RUN apt-get update \
   && apt-get install -y --no-install-recommends zstd rsync \
   && rm -rf /var/lib/apt/lists/*
-RUN npm install -g agent-browser@0.41.2
+RUN npm install -g --ignore-scripts agent-browser@0.45.0 \
+  && agent-browser --version
 USER circleci

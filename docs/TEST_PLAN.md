@@ -149,7 +149,7 @@ For pre-commit isolated smoke tests, use `instant` or `thinking_light`. The exam
 
 ### Repeatable smoke test
 
-Ensure `pi`, `tmux`, `tar`, `zstd`, `python3`, and `agent-browser` (`0.41.2`+) are on `PATH`, provide `pi` model credentials in the environment (or inside `$TEST1_AGENT` and `$TEST2_AGENT`), and run from the repository root while at least one slot is free in `${PI_ORACLE_STATE_DIR:-/tmp/pi-oracle-state}` (or add `PI_ORACLE_STATE_DIR='$TEST_ROOT/state'` to both `TMUX_CMD` strings).
+Ensure `pi`, `tmux`, `tar`, `zstd`, `python3`, and `agent-browser` (`0.45.0`+) are on `PATH`, provide `pi` model credentials in the environment (or inside `$TEST1_AGENT` and `$TEST2_AGENT`), and run from the repository root while at least one slot is free in `${PI_ORACLE_STATE_DIR:-/tmp/pi-oracle-state}` (or add `PI_ORACLE_STATE_DIR='$TEST_ROOT/state'` to both `TMUX_CMD` strings).
 
 Before starting `tmux`, the script writes a timestamped `.oracle-seed-generation` file into each isolated `oracle-auth-seed-profile` directory without running `/oracle-auth`: an empty (`touch`) or missing marker is rejected before archiving, whereas a non-empty marker lets `TEST1` build the archive on disk (its worker fails later for lack of real cookies) and lets `TEST2` reach archive-input symlink validation.
 
@@ -323,7 +323,7 @@ JSON
 # The auth worker checks the driver version first, so the fake answers that and hangs on the rest.
 cat > "$FAKE_BROWSER" <<'SH'
 #!/bin/sh
-if [ "$1" = "--version" ]; then echo 'agent-browser 0.41.2'; exit 0; fi
+if [ "$1" = "--version" ]; then echo 'agent-browser 0.45.0'; exit 0; fi
 trap 'exit 0' TERM INT
 while :; do sleep 1; done
 SH

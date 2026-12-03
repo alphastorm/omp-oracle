@@ -37,8 +37,8 @@ crabbox providers
 
 Prepare both required target environments before running `npm run smoke:platform:doctor` or a target suite (Crabbox provisions an isolated target workspace, called a lease, per run, and `npm ci` supplies `pi` from `devDependencies`):
 
-- `macos`: macOS Remote Login enabled, non-interactive `ssh $USER@localhost` working, and `node` (`24`+), `npm`, `git`, `tar`, `rsync`, `zstd`, and `agent-browser` (`0.41.2`+) on the SSH `PATH`. Override the SSH host, user, or work root (`/Users/$USER/crabbox/omp-oracle` by default) with `PLATFORM_SMOKE_MAC_HOST`, `PLATFORM_SMOKE_MAC_USER`, or `PLATFORM_SMOKE_MAC_WORK_ROOT` (or their `PI_ORACLE_SMOKE_MAC_*` aliases, which win).
-- `ubuntu`: Docker running locally and the configured container image (`PI_ORACLE_SMOKE_UBUNTU_IMAGE` or `PLATFORM_SMOKE_UBUNTU_IMAGE`, default `omp-oracle-platform-smoke:node24`) built with `node` (`24`+), `npm`, `git`, `tar`, `rsync`, `zstd`, and `agent-browser` (`0.41.2`+) on `PATH`. Build or refresh the local image from `scripts/platform-smoke/Dockerfile.ubuntu`:
+- `macos`: macOS Remote Login enabled, non-interactive `ssh $USER@localhost` working, and `node` (`24`+), `npm`, `git`, `tar`, `rsync`, `zstd`, and `agent-browser` (`0.45.0`+) on the SSH `PATH`. Override the SSH host, user, or work root (`/Users/$USER/crabbox/omp-oracle` by default) with `PLATFORM_SMOKE_MAC_HOST`, `PLATFORM_SMOKE_MAC_USER`, or `PLATFORM_SMOKE_MAC_WORK_ROOT` (or their `PI_ORACLE_SMOKE_MAC_*` aliases, which win).
+- `ubuntu`: Docker running locally and the configured container image (`PI_ORACLE_SMOKE_UBUNTU_IMAGE` or `PLATFORM_SMOKE_UBUNTU_IMAGE`, default `omp-oracle-platform-smoke:node24`) built with `node` (`24`+), `npm`, `git`, `tar`, `rsync`, `zstd`, and `agent-browser` (`0.45.0`+) on `PATH`. Build or refresh the local image from `scripts/platform-smoke/Dockerfile.ubuntu`:
 
 ```bash
 docker build -t omp-oracle-platform-smoke:node24 -f scripts/platform-smoke/Dockerfile.ubuntu .

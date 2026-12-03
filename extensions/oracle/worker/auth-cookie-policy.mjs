@@ -18,6 +18,19 @@ const AUTH_COOKIE_NAME_PATTERNS = [
   /^_cfuvid$/,
 ];
 
+/** @param {import("./auth-cookie-policy.d.mts").NormalizedAuthCookie} cookie */
+export function buildCookieSetArgs(cookie) {
+  const args = ["cookies", "set", cookie.name, cookie.value, "--domain", cookie.domain, "--path", cookie.path || "/"];
+  if (cookie.httpOnly) args.push("--http-only");
+  if (cookie.secure) args.push("--secure");
+  if (cookie.sameSite) args.push("--same-site", cookie.sameSite);
+  if (cookie.expires) args.push("--expires", String(cookie.expires));
+  // Even inside a batch the cookie parser treats this exact token anywhere
+  // as a request to import a file. Never let a credential select that mode.
+  if (args.includes("--curl")) throw new Error(`Unsupported cookie ${cookie.name}: the driver reserves one of its fields for file import.`);
+  return args;
+}
+
 const GROK_AUTH_COOKIE_NAME_PATTERNS = [
   /^sso(?:-rw)?$/,
   /^auth_token$/,

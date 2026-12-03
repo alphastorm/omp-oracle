@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import vm from "node:vm";
 import ts from "typescript";
-import { createAgentBrowserRunner, parseEvalResult, resolveAgentBrowserTimeoutMs, batchInvocation, AGENT_BROWSER_TIMEOUTS } from "./agent-browser-helpers.mjs";
+import { createAgentBrowserRunner, parseEvalResult, resolveAgentBrowserTimeoutMs, batchInvocation, fillCommand, AGENT_BROWSER_TIMEOUTS } from "./agent-browser-helpers.mjs";
 import { composerTextDigest, composerTextDigestExpression, CHATGPT_COMPOSER_EDITOR_SELECTOR, isChatGptComposerEntry } from "./chatgpt-ui-helpers.mjs";
 import { parseSnapshotEntries } from "./artifact-heuristics.mjs";
 
@@ -104,11 +104,11 @@ test("composer fill carries a 300 KiB prompt only on stdin", { skip: process.pla
   const fake = await fakeDriver(t);
   const prompt = 'quotes "\'\n中文 😀\n```js\nlet a = 1;\n```\t  '.repeat(9000);
   assert.ok(Buffer.byteLength(prompt) > 300 * 1024);
-  const invocation = batchInvocation([["fill", "@e1", prompt]]);
+  const invocation = batchInvocation([fillCommand("@e1", prompt)]);
   await fake.runner.run(invocation.args, { input: invocation.input });
   const [call] = await fake.calls();
   assert.ok(call.args.every((arg) => Buffer.byteLength(arg) <= 256));
-  assert.deepEqual(JSON.parse(call.input), [["fill", "@e1", prompt]]);
+  assert.deepEqual(JSON.parse(call.input), [["fill", "@e1", "--", prompt]]);
 });
 
 // Execute the actual worker function without starting a job/browser. AST extraction is not a
@@ -122,13 +122,13 @@ async function workerFunction(name, context) {
 }
 
 test("composer digest mismatch stops before send without retrying insertion", async () => {
-  const prompt = 'résumé\n"quoted" 中文';
+  const prompt = '--verbose\n"quoted" 中文';
   for (const mismatch of [false, true]) {
     let evaluations = 0, insertions = 0, sends = 0;
     const digest = await composerTextDigest(prompt);
     const setComposerText = await workerFunction("setComposerText", {
       isGrokJob: () => false, toAsyncJsonScript: (s) => s,
-      CHATGPT_COMPOSER_EDITOR_SELECTOR, AGENT_BROWSER_TIMEOUTS, batchInvocation, composerTextDigest, composerTextDigestExpression,
+      CHATGPT_COMPOSER_EDITOR_SELECTOR, AGENT_BROWSER_TIMEOUTS, batchInvocation, fillCommand, composerTextDigest, composerTextDigestExpression,
       evalPage: async () => ++evaluations === 1 ? true : { ...digest, sha256: mismatch ? "wrong" : digest.sha256 },
       snapshotText: async () => '- textbox "Chat with ChatGPT" [ref=e1]',
       findEntry: (snapshot, predicate) => parseSnapshotEntries(snapshot).find(predicate), isChatGptComposerEntry,
@@ -136,7 +136,7 @@ test("composer digest mismatch stops before send without retrying insertion", as
       agentBrowser: async (_job, ...args) => {
         insertions += 1;
         assert.equal(args[0], "batch");
-        assert.deepEqual(JSON.parse(args.at(-1).input), [["fill", "@e1", prompt]]);
+        assert.deepEqual(JSON.parse(args.at(-1).input), [["fill", "@e1", "--", prompt]]);
       },
     });
     const submit = async () => { await setComposerText({}, prompt); sends += 1; };

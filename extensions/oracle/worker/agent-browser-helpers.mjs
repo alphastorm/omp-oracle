@@ -71,3 +71,8 @@ export function parseEvalResult(stdout) {
 export function batchInvocation(commands) {
   return { args: ["batch"], input: JSON.stringify(commands) };
 }
+
+/** @param {string} ref @param {string} text */
+export function fillCommand(ref, text) {
+  return ["fill", ref, "--", text];
+}

@@ -17,7 +17,7 @@ await Promise.all([
   mkdir(process.env.PI_ORACLE_JOBS_DIR, { mode: 0o700 }),
   mkdir(process.env.PI_CODING_AGENT_DIR, { mode: 0o700 }),
   mkdir(process.env.AGENT_BROWSER_SOCKET_DIR, { mode: 0o700 }),
-  writeFile(process.env.AGENT_BROWSER_PATH, "#!/usr/bin/env node\nconsole.log('agent-browser 0.41.2');\n", { mode: 0o755 }),
+  writeFile(process.env.AGENT_BROWSER_PATH, "#!/usr/bin/env node\nconsole.log('agent-browser 0.45.0');\n", { mode: 0o755 }),
 ]);
 const { loadOracleConfig } = await import("../extensions/oracle/lib/config.js");
 const { getJobDir, readJob } = await import("../extensions/oracle/lib/jobs.js");
