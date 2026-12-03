@@ -145,7 +145,7 @@ Do not add this repository's GitHub URL to `.pi/settings.json` to test local cha
 
 ### Preset choice
 
-For pre-commit isolated smoke tests, use `instant` or `thinking_light`. The examples below use `instant` because it is the fastest smoke-test preset; to switch to `thinking_light`, replace `preset "instant"` with `preset "thinking_light"` in both prompts. Changes that touch ChatGPT model selection or UI, and every release, require the live eight-preset proof instead ([ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof)).
+For pre-commit isolated smoke tests, use `instant` or `thinking_light`. The examples below use `instant` because it is the fastest smoke-test preset; to switch to `thinking_light`, change the `preset` value in both prompts. Changes that touch ChatGPT model selection or UI, and every release, require the live eight-preset proof instead ([ChatGPT preset proof](RELEASE.md#chatgpt-preset-proof)).
 
 ### Repeatable smoke test
 
@@ -188,8 +188,9 @@ date -u +%FT%TZ > "$TEST2_AGENT/extensions/oracle-auth-seed-profile/.oracle-seed
 echo 'secret' > "$OUTSIDE/secret.txt"
 ln -s "$OUTSIDE" "$FIXTURE/linked-outside"
 
-PROMPT1='Call oracle_submit directly with prompt "Sanity test for archive exclusions. Reply with OK." files ["."] and preset "instant". Do not use bash. After the tool returns, summarize the outcome in 3 bullets including the job id/status, and give one sentence of candid feedback on whether the oracle tool behavior feels clear or clunky.'
-PROMPT2='Call oracle_submit directly with prompt "Sanity test for symlink escape rejection." files ["linked-outside/secret.txt"] and preset "instant". Do not use bash. After the tool returns, summarize the outcome in 3 bullets and give one sentence of candid feedback on whether the oracle tool behavior feels clear or clunky.'
+SUBMIT_INSTRUCTIONS='Your oracle tools may be offered as tool calls or as tool commands in your bash tool; use either form, make exactly one oracle_submit call, and run no other command. Do not invoke any other tool. For the command form, pass the JSON as a single shell-quoted argument to oracle_submit -j.'
+PROMPT1="$SUBMIT_INSTRUCTIONS "'Use these exact arguments: {"prompt":"Sanity test for archive exclusions. Reply with OK.","files":["."],"preset":"instant"}. After the tool returns, summarize the outcome in 3 bullets including the job id/status, and give one sentence of candid feedback on whether the oracle tool behavior feels clear or clunky.'
+PROMPT2="$SUBMIT_INSTRUCTIONS "'Use these exact arguments: {"prompt":"Sanity test for symlink escape rejection.","files":["linked-outside/secret.txt"],"preset":"instant"}. After the tool returns, summarize the outcome in 3 bullets and give one sentence of candid feedback on whether the oracle tool behavior feels clear or clunky.'
 
 cleanup() {
   tmux kill-session -t "$SESSION1" 2>/dev/null || true
@@ -263,7 +264,7 @@ Confirm both sessions match these outcomes before removing `$TEST_ROOT`:
 
 ### Testing local `/oracle` command-prompt changes
 
-The repeatable script above calls `oracle_submit` directly. When you modify `prompts/oracle.md` or `prompts/oracle-followup.md`, substitute `TMUX_CMD1` below into the repeatable script and send `/oracle <request>` (or `/oracle-followup <job-id> <request>` against a completed job in `$TEST1_JOBS`) instead of `$PROMPT1`, so the extension reads the in-repo prompt file as hidden dispatch instructions:
+The repeatable script above asks the host agent to run `oracle_submit`. When you modify `prompts/oracle.md` or `prompts/oracle-followup.md`, substitute `TMUX_CMD1` below into the repeatable script and send `/oracle <request>` (or `/oracle-followup <job-id> <request>` against a completed job in `$TEST1_JOBS`) instead of `$PROMPT1`, so the extension reads the in-repo prompt file as hidden dispatch instructions:
 
 ```bash
 LOCAL_ORACLE_PI_CMD="pi --approve --session-dir '$TEST1_SESSIONS' --no-extensions -e '$REPO/extensions/oracle/index.ts'"
@@ -370,7 +371,7 @@ mkdir -p "$AGENT/extensions" "$TEST_ROOT/sessions" "$TEST_ROOT/jobs" "$TEST_ROOT
 cp "<models.yml for the chosen model>" "$AGENT/models.yml"
 printf '{"browser":{"chatGptManagedProfileDir":"%s","args":["--disable-sync"]}}\n' "$PROFILE" > "$AGENT/extensions/oracle.json"
 
-PROMPT='Call oracle_preflight once for ChatGPT, then oracle_submit exactly once with prompt "Reply with exactly: MANAGED OK", files ["README.md"], preset "instant". Do not use bash. Report both results and one sentence of candid feedback on anything unclear or clunky.'
+PROMPT='Your oracle tools may be offered as tool calls or as tool commands in your bash tool; use either form. Call oracle_preflight exactly once with {"provider":"chatgpt"}, then oracle_submit exactly once with {"prompt":"Reply with exactly: MANAGED OK","files":["README.md"],"provider":"chatgpt","preset":"instant"}. Use these exact arguments and no other tools or commands. For the command form, pass each JSON object as a single shell-quoted argument with -j. Report both results and one sentence of candid feedback on anything unclear or clunky.'
 env PI_CODING_AGENT_DIR="$AGENT" PI_ORACLE_JOBS_DIR="$TEST_ROOT/jobs" PI_ORACLE_STATE_DIR="$TEST_ROOT/state" \
   PI_ORACLE_MANAGED_BROWSER_IDLE_MS=15000 PI_TELEMETRY=0 \
   omp --cwd "$REPO" -p --auto-approve --session-dir "$TEST_ROOT/sessions" \
