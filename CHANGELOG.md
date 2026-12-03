@@ -15,6 +15,8 @@ history is kept below the divider.
 - the ChatGPT preset proof and Oracle prompts support Oh My Pi's default tool commands as well as direct tool calls
 - the development baseline moves to `pi` 1.8.0 (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` `^1.8.0`), the floor upstream `pi-oracle` adopted in 0.7.43. Pi 1.8.0 pins patched `cross-spawn` (7.1.2) and `minimatch` (11.0.9) and pulls `ws` 8.23.1, so the development audit drops from five findings to none; `typebox` stays at 1.3.27, the copy Pi 1.8.0 pins. The published package does not change: the `pi` packages remain optional wildcard peers
 
+- npm dependency resolution and Dependabot version updates wait two days after a release; Dependabot and npm 11.17.0 or newer exempt `@earendil-works/*`
+
 ## 0.4.16 - 2026-11-16
 
 ### Fixed

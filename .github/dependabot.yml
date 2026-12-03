@@ -4,6 +4,10 @@ updates:
     directory: /
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 2
+      exclude:
+        - "@earendil-works/*"
     groups:
       dev-dependencies:
         dependency-type: development
