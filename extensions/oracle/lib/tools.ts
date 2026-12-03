@@ -339,6 +339,50 @@ function resolveConversationTarget(args: {
 
 type OracleToolName = "oracle_auth" | "oracle_submit" | "oracle_read" | "oracle_cancel";
 type OracleToolErrorSource = OracleToolName | "oracle_preflight";
+type OracleSubmitStage = "validating" | "archiving" | "admission" | "worker_launch";
+const SUBMIT_STAGE_LABELS: Record<OracleSubmitStage, string> = {
+  validating: "validating the request",
+  archiving: "building the archive",
+  admission: "waiting for admission",
+  worker_launch: "preparing the worker launch",
+};
+
+class OracleSubmitAbortedError extends Error {
+  readonly code = "submit_aborted";
+
+  constructor(readonly stage: OracleSubmitStage, readonly jobId?: string, options?: { cause?: unknown }) {
+    super(jobId
+      ? `oracle_submit was cancelled by the caller before the worker started; job ${jobId} is recorded as cancelled and nothing was sent.`
+      : `oracle_submit was cancelled by the caller while ${SUBMIT_STAGE_LABELS[stage]}; no oracle job was created.`, options);
+    this.name = "OracleSubmitAbortedError";
+  }
+}
+
+function throwIfSubmitAborted(signal: AbortSignal | undefined, stage: OracleSubmitStage, jobId?: string): void {
+  if (signal?.aborted) throw new OracleSubmitAbortedError(stage, jobId, { cause: signal.reason });
+}
+
+function classifySubmitFailure(error: unknown, signal: AbortSignal | undefined, stage: OracleSubmitStage, jobId?: string): unknown {
+  return signal?.aborted && !(error instanceof OracleSubmitAbortedError)
+    ? new OracleSubmitAbortedError(stage, jobId, { cause: error })
+    : error;
+}
+
+async function settleFailedSubmission(job: OracleJob, error: unknown): Promise<OracleJob> {
+  const message = getErrorMessage(error);
+  const aborted = error instanceof OracleSubmitAbortedError;
+  const latest = await updateJob(job.id, (current) => isTerminalOracleJob(current) ? current : transitionOracleJobPhase(current, aborted ? "cancelled" : "failed", {
+    source: "oracle:submit",
+    message: aborted ? message : `Submission failed before durable worker handoff: ${message}`,
+    patch: {
+      error: message,
+      ...(aborted ? { errorCode: error.code } : {}),
+    },
+  })).catch(() => job);
+  await rm(job.archivePath, { force: true }).catch(() => undefined);
+  return latest;
+}
+
 type OracleQueueSnapshot = { queued: boolean; position?: number; depth?: number };
 type OracleToolErrorDetails = {
   code: string;
@@ -450,6 +494,14 @@ function redactJobDetails(
 
 function buildOracleToolErrorDetails(toolName: OracleToolErrorSource, error: unknown, params: Record<string, unknown>): OracleToolErrorDetails {
   const message = getErrorMessage(error);
+
+  if (toolName === "oracle_submit" && error instanceof OracleSubmitAbortedError) {
+    return {
+      code: error.code,
+      message,
+      suggestedNextStep: "Nothing is running for this request. Resubmit only if the user still wants the oracle job.",
+    };
+  }
 
   if (toolName === "oracle_submit" && typeof params.preset === "string" && message.startsWith("Unknown oracle_submit preset:")) {
     return {
@@ -984,13 +1036,16 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
       "Pass chatGptConversationId only when the user explicitly provides an existing ChatGPT conversation id/URL; otherwise omit it for a fresh thread.",
       "If auth is stale, call oracle_auth at most once before retrying. If oracle_auth fails, stop and report it.",
       "If details.error.code is 'archive_too_large', retry once with a smaller archive using the reported size/pruning details; do not loop.",
+      "If details.error.code is 'submit_aborted', the caller cancelled; do not resubmit unless asked.",
       "After a successful or queued oracle_submit, stop and report only the dispatch summary. Do not keep working while the oracle job runs, and do not poll; if the user later asks for status, call oracle_read with the returned jobId.",
       "For ChatGPT, use preset only when the user requests model control; otherwise omit it. For Grok, pass provider='grok' and omit preset.",
     ],
     parameters: ORACLE_SUBMIT_PARAMS,
     prepareArguments: prepareOracleSubmitArguments,
-    async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
+    async execute(_toolCallId, params, signal, _onUpdate, ctx) {
+      let stage: OracleSubmitStage = "validating";
       try {
+        throwIfSubmitAborted(signal, stage);
         const projectCwd = getProjectId(ctx.cwd);
         const baseConfig = loadOracleConfig(projectCwd, { projectConfigTrustCwd: ctx.cwd, projectConfigTrusted: isOracleProjectTrusted(ctx) });
         const originSessionFile = requirePersistedSessionFile(getSessionFile(ctx), "submit oracle jobs");
@@ -1020,13 +1075,14 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         // Validate caller-specified archive paths before surfacing unrelated local setup failures such as a missing auth seed profile.
         resolveArchiveInputs(projectCwd, params.files);
         await assertOracleSubmitPrerequisites(config, provider);
+        throwIfSubmitAborted(signal, stage);
         try {
           await withGlobalReconcileLock({ processPid: process.pid, source: "oracle_submit", cwd: projectCwd }, async () => {
             await reconcileStaleOracleJobs();
             await pruneTerminalOracleJobs();
-          });
+          }, { signal });
         } catch (error) {
-          if (!isLockTimeoutError(error, "reconcile", "global")) throw error;
+          if (signal?.aborted || !isLockTimeoutError(error, "reconcile", "global")) throw error;
         }
 
         const jobId = randomUUID();
@@ -1043,10 +1099,16 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         let spawnedWorker: Awaited<ReturnType<typeof spawnWorker>> | undefined;
 
         try {
-          archive = await createArchive(projectCwd, params.files, tempArchivePath, archivePlan.maxArchiveBytes, archivePlan.archiveFormat);
+          stage = "archiving";
+          throwIfSubmitAborted(signal, stage);
+          archive = await createArchive(projectCwd, params.files, tempArchivePath, archivePlan.maxArchiveBytes, archivePlan.archiveFormat, { signal });
+          stage = "admission";
+          throwIfSubmitAborted(signal, stage);
           const currentArchive = archive;
           await withLock("admission", "global", { jobId, processPid: process.pid }, async () => {
+            throwIfSubmitAborted(signal, "admission");
             await promoteQueuedJobsWithinAdmissionLock({ workerPath, source: "oracle_submit" });
+            throwIfSubmitAborted(signal, "admission");
 
             const admittedAt = new Date().toISOString();
             const runtimeAttempt = await tryAcquireRuntimeLease(config, {
@@ -1076,50 +1138,28 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               }
 
               queued = true;
-              job = await createJob(
-                jobId,
-                {
-                  prompt: params.prompt,
-                  files: params.files,
-                  selection,
-                  followUpToJobId: target.followUpToJobId,
-                  chatUrl: targetChatUrl,
-                  requestSource: "tool",
-                },
-                projectCwd,
-                originSessionFile,
-                config,
-                runtime,
-                { initialState: "queued", createdAt: admittedAt },
-              );
-              await rename(tempArchivePath, job.archivePath);
-              job = await updateJob(job.id, (current) => ({
-                ...current,
-                archiveSha256: currentArchive.sha256,
-              }));
-              queuedSubmissionDurable = true;
-              return;
-            }
-
-            runtimeLeaseAcquired = true;
-            if (target.conversationId) {
-              const conversationAttempt = await tryAcquireConversationLease({
-                jobId,
-                conversationId: target.conversationId,
-                projectId,
-                sessionId,
-                createdAt: admittedAt,
-              });
-              if (!conversationAttempt.acquired) {
-                throw new Error(
-                  `Oracle conversation ${target.conversationId} is already in use by job ${conversationAttempt.blocker?.jobId ?? "unknown"}. ` +
-                    "Concurrent jobs targeting the same ChatGPT thread are not allowed.",
-                );
+            } else {
+              runtimeLeaseAcquired = true;
+              if (target.conversationId) {
+                const conversationAttempt = await tryAcquireConversationLease({
+                  jobId,
+                  conversationId: target.conversationId,
+                  projectId,
+                  sessionId,
+                  createdAt: admittedAt,
+                });
+                if (!conversationAttempt.acquired) {
+                  throw new Error(
+                    `Oracle conversation ${target.conversationId} is already in use by job ${conversationAttempt.blocker?.jobId ?? "unknown"}. ` +
+                      "Concurrent jobs targeting the same ChatGPT thread are not allowed.",
+                  );
+                }
+                conversationLeaseAcquired = true;
               }
-              conversationLeaseAcquired = true;
             }
 
-            job = await createJob(
+            throwIfSubmitAborted(signal, "admission");
+            const created = await createJob(
               jobId,
               {
                 prompt: params.prompt,
@@ -1133,9 +1173,29 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               originSessionFile,
               config,
               runtime,
-              { initialState: "submitted", createdAt: admittedAt },
+              { initialState: queued ? "queued" : "submitted", createdAt: admittedAt },
             );
-            await rename(tempArchivePath, job.archivePath);
+            job = created;
+            stage = "worker_launch";
+            try {
+              throwIfSubmitAborted(signal, stage, job.id);
+              await rename(tempArchivePath, job.archivePath);
+              throwIfSubmitAborted(signal, stage, job.id);
+              if (queued) {
+                job = await updateJob(job.id, (current) => ({
+                  ...current,
+                  archiveSha256: currentArchive.sha256,
+                }));
+                throwIfSubmitAborted(signal, stage, job.id);
+                queuedSubmissionDurable = true;
+                return;
+              }
+            } catch (error) {
+              const effective = classifySubmitFailure(error, signal, stage, created.id);
+              // Settle before releasing admission so another holder cannot promote an aborted queued job.
+              job = await settleFailedSubmission(created, effective);
+              throw effective;
+            }
             spawnedWorker = await spawnWorker(workerPath, job.id);
             workerSpawned = true;
             const worker = spawnedWorker;
@@ -1146,7 +1206,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               workerNonce: worker.nonce,
               workerStartedAt: worker.startedAt,
             }));
-          });
+          }, { signal });
           if (!job || !archive) throw new Error(`Oracle submission ${jobId} did not persist job metadata durably`);
           if (ctx.hasUI) refreshOracleStatus(ctx);
 
@@ -1173,8 +1233,10 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
             },
           };
         } catch (error) {
-          const message = getErrorMessage(error);
-          const latest = job ? readJob(job.id) : undefined;
+          // Once a job exists, the pre-handoff catch handles abort; an abort after spawn
+          // or queued commit must not recategorize the outcome.
+          const effective = job ? error : classifySubmitFailure(error, signal, stage);
+          let latest = job ? readJob(job.id) : undefined;
           if (latest?.status === "queued" && queuedSubmissionDurable) {
             if (ctx.hasUI) refreshOracleStatus(ctx);
             const queuePosition = getQueuePosition(latest.id);
@@ -1226,15 +1288,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
             await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.startedAt).catch(() => undefined);
           }
           if (job && (!latest || !isTerminalOracleJob(latest))) {
-            const failedAt = new Date().toISOString();
-            await updateJob(job.id, (current) => transitionOracleJobPhase(current, "failed", {
-              at: failedAt,
-              source: "oracle:submit",
-              message: `Submission failed before durable worker handoff: ${message}`,
-              patch: {
-                error: message,
-              },
-            })).catch(() => undefined);
+            latest = await settleFailedSubmission(latest ?? job, effective);
           }
           const cleanupReport = await cleanupRuntimeArtifacts({
             runtimeId: runtimeLeaseAcquired ? runtime.runtimeId : undefined,
@@ -1247,7 +1301,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
             await appendCleanupWarnings(job.id, cleanupReport.warnings).catch(() => undefined);
           }
           if (ctx.hasUI) refreshOracleStatus(ctx);
-          return buildOracleToolErrorResult("oracle_submit", error, params, {
+          return buildOracleToolErrorResult("oracle_submit", effective, params, {
             job: latest ?? job,
             jobDetails: {
               queue: latest ? buildOracleQueueSnapshot(latest, latest.status === "queued" ? getQueuePosition(latest.id) : undefined) : undefined,
@@ -1260,7 +1314,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
           await rm(tempArchivePath, { force: true }).catch(() => undefined);
         }
       } catch (error) {
-        return buildOracleToolErrorResult("oracle_submit", error, params);
+        return buildOracleToolErrorResult("oracle_submit", classifySubmitFailure(error, signal, stage), params);
       }
     },
   });

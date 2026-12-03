@@ -388,6 +388,8 @@ Agents call five tools; provider parameters normalize `"chatgpt"`, `"chat-gpt"`,
 | `followUpJobId` | Optional | Completed job id | Continues an earlier completed Oracle job in the current project |
 | `chatGptConversationId` | Optional | ChatGPT id or `https://chatgpt.com/c/...` URL | Continues a ChatGPT thread; mutually exclusive with `followUpJobId` |
 
+Cancelling the tool call before it queues the job or starts a worker returns `submit_aborted`. If a job record was already written, it is marked `cancelled` and returned. Once queued or launched, the job continues independently; use `oracle_cancel` to stop it.
+
 `oracle_read` reads saved job status and up to `4000` characters of `response.md`, or recollects a completed job or timed-out ChatGPT chat reply:
 
 | Parameter | Required | Allowed values | What it does |
@@ -644,6 +646,7 @@ Failed tool calls return `details.error.code`, and failed worker runs (marked `W
 | `job_not_found` | `jobId` is absent (or outside current project on cancel) | Run `/oracle-status` to find a valid job id |
 | `job_wrong_project` | `oracle_read` queried another project's job without `projectId` | Retry with the reported owning `projectId` ([Another project](#read-a-job-from-another-project)) |
 | `archive_too_large` | Compressed archive exceeds `250 MiB` (ChatGPT) or `200 MiB` (Grok) | Retry once with fewer or narrower `files` paths |
+| `submit_aborted` | The caller cancelled before the job queued or a worker started | Nothing is running for this request; resubmit only if still wanted |
 | `<tool>_failed` | Uncaught tool error (`oracle_submit_failed`, `oracle_read_failed`, etc.) | Read `details.error.message`, fix the reported cause, and retry |
 | `agent_browser_timeout` | Worker: `agent-browser` command exceeded its timeout | Check `prompt-send-state` before retrying ([Driver command timed out](#a-driver-command-timed-out)) |
 | `agent_browser_unsupported` | Worker: `agent-browser` older than `0.41.2` or unreadable | Upgrade `agent-browser` to `0.41.2`+ and retry ([Missing dependency](#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing)) |

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 function incompressibleBytes(bytes: number, seed: string): Buffer {
   const result = Buffer.allocUnsafe(bytes);
@@ -57,4 +58,66 @@ test("whole-repo pruning uses fast probes without dropping a boundary-fitting di
   assert.ok(invocations.some((args) => args.includes("-3")), "pruning must use fast -3 probes");
   const probes = invocations.filter((args) => args.includes("-3")).map((args) => args[args.indexOf("-o") + 1]);
   assert.ok(probes.every((path) => path !== archivePath && dirname(path) !== dirname(archivePath)), "probe files live beside the temporary list, not the final archive");
+});
+
+test("archive cancellation prevents a compressor from starting and reaps a running compressor", { skip: process.platform === "win32", timeout: 8_000 }, async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "oracle-archive-cancel-"));
+  const temp = join(root, "temp");
+  const pidFile = join(root, "pid");
+  const archive = join(root, "context.tar.zst");
+  const fakeZstd = join(root, "zstd");
+  const previous = { TMPDIR: process.env.TMPDIR, PI_ORACLE_TEST_ZSTD_BIN: process.env.PI_ORACLE_TEST_ZSTD_BIN };
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(root, { recursive: true, force: true });
+  });
+  await mkdir(temp);
+  await writeFile(join(root, "context.txt"), "fixture context\n");
+  await writeFile(fakeZstd, `#!${process.execPath}
+const { writeFileSync } = require("node:fs");
+const output = process.argv[process.argv.indexOf("-o") + 1];
+process.on("SIGTERM", () => {});
+process.stdin.resume();
+writeFileSync(output, "partial archive");
+writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+setTimeout(() => process.exit(0), 3200);
+`, { mode: 0o700 });
+  process.env.TMPDIR = temp;
+  process.env.PI_ORACLE_TEST_ZSTD_BIN = fakeZstd;
+  const { createArchiveForTesting } = await import("../extensions/oracle/lib/archive.ts");
+
+  await t.test("already aborted", async () => {
+    await assert.rejects(createArchiveForTesting(root, ["context.txt"], archive, { signal: AbortSignal.abort() }), { name: "AbortError" });
+    await assert.rejects(stat(pidFile), { code: "ENOENT" });
+    await assert.rejects(stat(archive), { code: "ENOENT" });
+    assert.deepEqual(await readdir(temp), []);
+  });
+
+  await t.test("aborted during compression", async () => {
+    await rm(pidFile, { force: true });
+    const controller = new AbortController();
+    const building = createArchiveForTesting(root, ["context.txt"], archive, { signal: controller.signal });
+    const rejected = assert.rejects(building, { name: "AbortError" });
+    try {
+      let pid = 0;
+      for (let i = 0; i < 100 && !pid; i++) {
+        pid = Number(await readFile(pidFile, "utf8").catch((error) => {
+          if (error.code !== "ENOENT") throw error;
+          return "";
+        }));
+        if (!pid) await sleep(10);
+      }
+      assert.ok(pid, "the slow compressor must have started");
+      controller.abort();
+      await rejected;
+      assert.throws(() => process.kill(pid, 0), { code: "ESRCH" });
+      await assert.rejects(stat(archive), { code: "ENOENT" });
+      assert.deepEqual(await readdir(temp), []);
+    } finally {
+      controller.abort();
+      await rejected;
+    }
+  });
 });

@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { isProcessAlive } from "./process-helpers.mjs";
 import { assertTrustedOracleStateRoot } from "./state-path-helpers.mjs";
 
@@ -17,8 +18,16 @@ export const ORACLE_METADATA_WRITE_GRACE_MS = 1_000;
 /** Incomplete `.tmp-*` dirs are in-flight atomic creates; a 1s grace is too short under multi-process sweep + slow FS. */
 export const ORACLE_TMP_STATE_DIR_GRACE_MS = 60_000;
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+/**
+ * @param {number} ms
+ * @param {AbortSignal} [signal]
+ */
+function sleep(ms, signal) {
+  if (!signal) return delay(ms);
+  return delay(ms, undefined, { signal }).catch((error) => {
+    signal.throwIfAborted();
+    throw error;
+  });
 }
 
 /**
@@ -221,9 +230,11 @@ export async function sweepStaleStateLocks(stateDir, now = Date.now()) {
  * @param {string} key
  * @param {unknown} metadata
  * @param {number} [timeoutMs]
+ * @param {AbortSignal} [signal]
  * @returns {Promise<string>}
  */
-export async function acquireStateLock(stateDir, kind, key, metadata, timeoutMs = DEFAULT_WAIT_MS) {
+export async function acquireStateLock(stateDir, kind, key, metadata, timeoutMs = DEFAULT_WAIT_MS, signal) {
+  signal?.throwIfAborted();
   const parentDir = getStateLocksDir(stateDir);
   const path = join(parentDir, hashOracleStateKey(kind, key));
   const deadline = Date.now() + timeoutMs;
@@ -233,16 +244,22 @@ export async function acquireStateLock(stateDir, kind, key, metadata, timeoutMs 
   await ensurePrivateDir(parentDir);
 
   while (Date.now() < deadline) {
+    signal?.throwIfAborted();
     try {
       await createStateDirAtomically(parentDir, path, metadata);
-      return path;
     } catch (error) {
       if (!isStateDirExistsError(error)) throw error;
-      if (await maybeReclaimStaleLock(path)) continue;
+      if (!await maybeReclaimStaleLock(path)) await sleep(POLL_MS, signal);
+      continue;
     }
-    await sleep(POLL_MS);
+    if (signal?.aborted) {
+      await releaseStatePath(path);
+      signal.throwIfAborted();
+    }
+    return path;
   }
 
+  signal?.throwIfAborted();
   throw new Error(`Timed out waiting for oracle ${kind} lock: ${key}`);
 }
 
@@ -269,11 +286,13 @@ export async function releaseStatePath(path) {
  * @param {unknown} metadata
  * @param {() => Promise<T>} fn
  * @param {number} [timeoutMs]
+ * @param {AbortSignal} [signal]
  * @returns {Promise<T>}
  */
-export async function withStateLock(stateDir, kind, key, metadata, fn, timeoutMs = DEFAULT_WAIT_MS) {
-  const handle = await acquireStateLock(stateDir, kind, key, metadata, timeoutMs);
+export async function withStateLock(stateDir, kind, key, metadata, fn, timeoutMs = DEFAULT_WAIT_MS, signal) {
+  const handle = await acquireStateLock(stateDir, kind, key, metadata, timeoutMs, signal);
   try {
+    signal?.throwIfAborted();
     return await fn();
   } finally {
     await releaseStatePath(handle);

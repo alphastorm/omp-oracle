@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmod, mkdtemp, mkdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
+import { existsSync, watch } from "node:fs";
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
@@ -177,4 +179,163 @@ test("interactive oracle input consumes rejected and throwing host submissions w
       }
     });
   }
+});
+
+async function waitForFile(path: string): Promise<void> {
+  for (let i = 0; i < 150; i++) {
+    if (existsSync(path)) return;
+    await sleep(10);
+  }
+  assert.fail(`fixture did not reach ${basename(path)}`);
+}
+
+test("oracle_submit honours cancellation before handoff", { skip: process.platform === "win32", timeout: 12_000 }, async (t) => {
+  const { registerOracleTools } = await import("../extensions/oracle/lib/tools.js");
+  const { getJobDir, readJob } = await import("../extensions/oracle/lib/jobs.js");
+  const { acquireLock, listLeaseMetadata, releaseLock } = await import("../extensions/oracle/lib/locks.js");
+  const project = join(root, "submit-project");
+  const temp = join(root, "submit-temp");
+  const bin = join(root, "submit-bin");
+  const ready = join(root, "compressor-ready");
+  const hold = join(root, "hold-compressor");
+  const workerLog = join(root, "worker-started");
+  const worker = join(bin, "worker.mjs");
+  const sessionFile = join(root, "submit-session.jsonl");
+  const configPath = join(agentDir, "extensions", "oracle.json");
+  const jobsDir = process.env.PI_ORACLE_JOBS_DIR!;
+  const previous = { TMPDIR: process.env.TMPDIR, PATH: process.env.PATH, PI_ORACLE_TEST_ZSTD_BIN: process.env.PI_ORACLE_TEST_ZSTD_BIN };
+  t.after(async () => {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    await rm(configPath, { force: true });
+  });
+  await Promise.all([mkdir(join(project, ".git"), { recursive: true }), mkdir(temp), mkdir(bin)]);
+  await Promise.all([
+    writeFile(join(project, "context.txt"), "fixture context\n"),
+    writeFile(configPath, JSON.stringify({ browser: { executablePath: process.execPath } })),
+    writeFile(sessionFile, ""),
+    writeFile(worker, `import { appendFileSync } from "node:fs"; appendFileSync(${JSON.stringify(workerLog)}, process.argv[2] + "\\n");`),
+    writeFile(join(bin, "zstd"), `#!${process.execPath}
+const { existsSync, renameSync, writeFileSync } = require("node:fs");
+const out = process.argv[process.argv.indexOf("-o") + 1];
+process.stdin.resume();
+process.stdin.on("end", () => {
+  writeFileSync(out, "fixture archive");
+  const ready = ${JSON.stringify(ready)};
+  writeFileSync(ready + ".tmp", out);
+  renameSync(ready + ".tmp", ready);
+  if (!existsSync(${JSON.stringify(hold)})) return;
+  const gate = setInterval(() => { if (!existsSync(${JSON.stringify(hold)})) clearInterval(gate); }, 10);
+  setTimeout(() => process.exit(0), 2200).unref();
+});
+`, { mode: 0o700 }),
+  ]);
+  process.env.TMPDIR = temp;
+  process.env.PATH = `${bin}:${previous.PATH}`;
+  process.env.PI_ORACLE_TEST_ZSTD_BIN = join(bin, "zstd");
+  const harness = createPiHarness();
+  registerOracleTools(harness, worker);
+  const ctx = createExtensionCtx({ getSessionFile: () => sessionFile } as Parameters<typeof createExtensionCtx>[0], undefined, project, "print");
+  const submit = (signal: AbortSignal) => harness.tools.get("oracle_submit")!.execute!(
+    "abort-test", { prompt: "Fixture. Do not send.", files: ["context.txt"], preset: "instant" }, signal, undefined, ctx,
+  ) as Promise<{ details: { error?: { code: string; message: string }; job?: { id: string; status: string } } }>;
+  const reset = async () => {
+    await Promise.all([ready, hold, workerLog].map((path) => rm(path, { force: true })));
+    for (const name of await readdir(jobsDir)) await rm(join(jobsDir, name), { recursive: true, force: true });
+  };
+  const assertNotDispatched = async (result: Awaited<ReturnType<typeof submit>>, stage: RegExp) => {
+    assert.equal(result.details.error?.code, "submit_aborted");
+    assert.match(result.details.error!.message, stage);
+    assert.equal(result.details.job, undefined);
+    assert.deepEqual(await readdir(jobsDir), []);
+    assert.deepEqual(await readdir(temp), []);
+    assert.equal(existsSync(workerLog), false);
+  };
+
+  await t.test("before validation", async (subtest) => {
+    subtest.after(reset);
+    await assertNotDispatched(await submit(AbortSignal.abort("caller cancelled")), /validating/);
+    assert.equal(existsSync(ready), false);
+  });
+
+  await t.test("while building the archive", async (subtest) => {
+    subtest.after(reset);
+    await writeFile(hold, "");
+    const controller = new AbortController();
+    const result = submit(controller.signal);
+    try {
+      await waitForFile(ready);
+      controller.abort();
+      await assertNotDispatched(await result, /building the archive/);
+    } finally {
+      await rm(hold, { force: true });
+      await result;
+    }
+  });
+
+  for (const kind of ["reconcile", "admission"] as const) {
+    await t.test(`while waiting for the ${kind} lock`, async (subtest) => {
+      subtest.after(reset);
+      const holder = await acquireLock(kind, "global", { processPid: process.pid, owner: "fixture" });
+      const controller = new AbortController();
+      const contender = `.tmp-${basename(holder.path)}.`;
+      // Observe an actual acquisition attempt, not a timer that might fire before the archive finishes.
+      let entered!: () => void;
+      const waiting = new Promise<void>((resolve) => { entered = resolve; });
+      const watcher = watch(dirname(holder.path), { persistent: false }, (_event, name) => {
+        // macOS can deliver the holder's own creation event after the watch starts.
+        if (name?.startsWith(contender) && (kind !== "admission" || existsSync(ready))) entered();
+      });
+      const result = submit(controller.signal);
+      try {
+        assert.equal(await Promise.race([waiting.then(() => "waiting"), sleep(1_800, "not waiting", { ref: false })]), "waiting");
+        controller.abort();
+        const aborted = await Promise.race([result, sleep(1_000, undefined, { ref: false })]);
+        assert.ok(aborted, "the submit must stop while the lock is still held");
+        await assertNotDispatched(aborted, kind === "admission" ? /admission/ : /validating/);
+        assert.equal(existsSync(ready), kind === "admission");
+        assert.equal(JSON.parse(await readFile(join(holder.path, "metadata.json"), "utf8")).owner, "fixture");
+      } finally {
+        watcher.close();
+        await releaseLock(holder);
+        await result;
+      }
+    });
+  }
+
+  await t.test("after job creation but before worker launch", async (subtest) => {
+    subtest.after(reset);
+    await writeFile(hold, "");
+    const controller = new AbortController();
+    const result = submit(controller.signal);
+    let jobId: string;
+    try {
+      await waitForFile(ready);
+      jobId = basename(await readFile(ready, "utf8"), ".tar.zst").slice("oracle-archive-".length);
+      const holder = await acquireLock("job", jobId, { processPid: process.pid });
+      try {
+        await rm(hold);
+        await waitForFile(join(getJobDir(jobId), "prompt.md"));
+        controller.abort();
+      } finally {
+        await releaseLock(holder);
+      }
+    } finally {
+      await rm(hold, { force: true });
+      await result;
+    }
+    const { details } = await result;
+    assert.equal(details.error?.code, "submit_aborted");
+    assert.match(details.error!.message, /before the worker started/);
+    assert.equal(details.job?.id, jobId);
+    assert.equal(details.job?.status, "cancelled");
+    const job = readJob(jobId);
+    assert.equal(job?.status, "cancelled");
+    assert.equal(job.workerPid, undefined);
+    assert.equal(existsSync(job.archivePath), false);
+    assert.equal(existsSync(workerLog), false);
+    assert.deepEqual(listLeaseMetadata("runtime"), []);
+    assert.deepEqual(await readdir(temp), []);
+  });
 });

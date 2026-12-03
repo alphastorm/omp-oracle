@@ -9,6 +9,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdtemp, readdir, readlink, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, posix } from "node:path";
+import type { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import { sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
@@ -23,6 +24,28 @@ const DEFAULT_ARCHIVE_FORMAT = DEFAULT_ARCHIVE_PLAN.archiveFormat;
 const DEFAULT_MAX_ARCHIVE_BYTES = DEFAULT_ARCHIVE_PLAN.maxArchiveBytes;
 const BOUNDARY_SLACK = 0.10;
 type ArchiveCompressionLevel = "normal" | "probe";
+type ArchiveWriteOptions = { commandTimeoutMs?: number; archiveFormat?: OracleArchiveFormat; signal?: AbortSignal };
+
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException("The operation was aborted", "AbortError");
+}
+
+function linkAbortSignals(a: AbortSignal, b?: AbortSignal): { signal: AbortSignal; unlink?: () => void } {
+  if (!b || a.aborted) return { signal: a };
+  if (b.aborted) return { signal: b };
+  const combined = new AbortController();
+  const abortA = () => combined.abort(abortReason(a));
+  const abortB = () => combined.abort(abortReason(b));
+  a.addEventListener("abort", abortA, { once: true });
+  b.addEventListener("abort", abortB, { once: true });
+  return {
+    signal: combined.signal,
+    unlink: () => {
+      a.removeEventListener("abort", abortA);
+      b.removeEventListener("abort", abortB);
+    },
+  };
+}
 
 const DEFAULT_ARCHIVE_EXCLUDED_DIR_NAMES_ANYWHERE = new Set([
   ".git",
@@ -224,15 +247,18 @@ async function shouldExcludeArchiveChild(
   return shouldExcludeArchivePath(relativePath, isDirectoryLike, options);
 }
 
-async function expandArchiveEntries(cwd: string, relativePath: string, options?: { forceIncludeSubtree?: boolean }): Promise<string[]> {
+async function expandArchiveEntries(cwd: string, relativePath: string, options?: { forceIncludeSubtree?: boolean; signal?: AbortSignal }): Promise<string[]> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   const normalized = posix.normalize(relativePath).replace(/^\.\//, "");
   if (normalized === ".") {
     const children = await readdir(cwd, { withFileTypes: true });
     const results: string[] = [];
     for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+      signal?.throwIfAborted();
       const childRelative = child.name;
       if (await shouldExcludeArchiveChild(join(cwd, childRelative), childRelative, child)) continue;
-      if (child.isDirectory()) appendArchiveEntries(results, await expandArchiveEntries(cwd, childRelative));
+      if (child.isDirectory()) appendArchiveEntries(results, await expandArchiveEntries(cwd, childRelative, options));
       else results.push(childRelative);
     }
     return results;
@@ -246,9 +272,10 @@ async function expandArchiveEntries(cwd: string, relativePath: string, options?:
   const children = await readdir(absolute, { withFileTypes: true });
   const results: string[] = [];
   for (const child of children.sort((a, b) => a.name.localeCompare(b.name))) {
+    signal?.throwIfAborted();
     const childRelative = posix.join(normalized, child.name);
     if (await shouldExcludeArchiveChild(join(cwd, childRelative), childRelative, child, { forceInclude: options?.forceIncludeSubtree })) continue;
-    if (child.isDirectory()) appendArchiveEntries(results, await expandArchiveEntries(cwd, childRelative, { forceIncludeSubtree: options?.forceIncludeSubtree }));
+    if (child.isDirectory()) appendArchiveEntries(results, await expandArchiveEntries(cwd, childRelative, options));
     else results.push(childRelative);
   }
   return results;
@@ -257,11 +284,12 @@ async function expandArchiveEntries(cwd: string, relativePath: string, options?:
 async function resolveExpandedArchiveEntriesFromInputs(
   cwd: string,
   entries: Array<{ absolute: string; relative: string }>,
+  signal?: AbortSignal,
 ): Promise<string[]> {
   const expandedGroups = await Promise.all(entries.map(async (entry) => {
     const statEntry = await lstat(entry.absolute);
     const forceIncludeSubtree = statEntry.isDirectory() && entry.relative !== "." && shouldExcludeArchivePath(entry.relative, true);
-    return expandArchiveEntries(cwd, entry.relative, { forceIncludeSubtree });
+    return expandArchiveEntries(cwd, entry.relative, { forceIncludeSubtree, signal });
   }));
   return Array.from(new Set(mergeArchiveEntryGroups(expandedGroups))).sort();
 }
@@ -344,89 +372,89 @@ function buildTarHeader(name: string, options: { mode: number; size: number; mti
   return header;
 }
 
-async function writeChunk(stream: NodeJS.WritableStream, chunk: Buffer): Promise<void> {
-  if (!stream.write(chunk)) await once(stream, "drain");
+async function writeChunk(stream: Writable, chunk: Buffer, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
+  if (stream.destroyed) throw stream.errored ?? new Error("Archive compression stream closed before writing finished");
+  if (!stream.write(chunk)) await once(stream, "drain", { signal });
 }
 
 function formatArchiveTimeoutMessage(commandTimeoutMs?: number): string {
   return `Oracle archive subprocess timed out after ${commandTimeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS}ms`;
 }
 
-function throwIfArchiveTimeoutAborted(timeout?: AbortSignal): void {
-  if (timeout?.aborted) throw new Error(formatArchiveTimeoutMessage());
-}
-
-async function writePortableTarArchiveToStream(cwd: string, entries: string[], stream: NodeJS.WritableStream, timeout?: AbortSignal): Promise<void> {
+async function writePortableTarArchiveToStream(cwd: string, entries: string[], stream: Writable, signal: AbortSignal): Promise<void> {
   for (const entry of entries) {
-    throwIfArchiveTimeoutAborted(timeout);
+    signal.throwIfAborted();
     const normalizedEntry = entry.replaceAll("\\", "/");
     const absolutePath = join(cwd, normalizedEntry);
     const info = await lstat(absolutePath);
     if (info.isSymbolicLink()) {
-      await writeChunk(stream, buildTarHeader(normalizedEntry, { mode: info.mode, size: 0, mtimeMs: info.mtimeMs, type: "symlink", linkName: await readlink(absolutePath) }));
+      await writeChunk(stream, buildTarHeader(normalizedEntry, { mode: info.mode, size: 0, mtimeMs: info.mtimeMs, type: "symlink", linkName: await readlink(absolutePath) }), signal);
       continue;
     }
     if (info.isDirectory()) {
-      await writeChunk(stream, buildTarHeader(normalizedEntry, { mode: info.mode, size: 0, mtimeMs: info.mtimeMs, type: "directory" }));
+      await writeChunk(stream, buildTarHeader(normalizedEntry, { mode: info.mode, size: 0, mtimeMs: info.mtimeMs, type: "directory" }), signal);
       continue;
     }
     if (!info.isFile()) continue;
-    await writeChunk(stream, buildTarHeader(normalizedEntry, { mode: info.mode, size: info.size, mtimeMs: info.mtimeMs, type: "file" }));
-    for await (const chunk of createReadStream(absolutePath)) {
-      throwIfArchiveTimeoutAborted(timeout);
-      await writeChunk(stream, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    await writeChunk(stream, buildTarHeader(normalizedEntry, { mode: info.mode, size: info.size, mtimeMs: info.mtimeMs, type: "file" }), signal);
+    for await (const chunk of createReadStream(absolutePath, { signal })) {
+      await writeChunk(stream, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk), signal);
     }
     const padding = info.size % 512 === 0 ? 0 : 512 - (info.size % 512);
-    if (padding > 0) await writeChunk(stream, Buffer.alloc(padding));
+    if (padding > 0) await writeChunk(stream, Buffer.alloc(padding), signal);
   }
-  throwIfArchiveTimeoutAborted(timeout);
-  await writeChunk(stream, Buffer.alloc(1024));
+  await writeChunk(stream, Buffer.alloc(1024), signal);
 }
 
-async function writeWindowsTarArchiveToZstd(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, timeout: AbortSignal): Promise<void> {
+async function writeWindowsTarArchiveToZstd(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   const scrubbedEnv = sweetCookieSafeStoragePasswordScrubbedEnv(process.env);
   const zstd = spawn(process.env.PI_ORACLE_TEST_ZSTD_BIN ?? "zstd", [level === "normal" ? "-19" : "-3", "-T0", "-f", "-o", archivePath], {
     cwd,
     env: scrubbedEnv,
     stdio: ["pipe", "ignore", "pipe"],
-    signal: timeout,
+    signal,
   });
+  const closed = new Promise<number | null>((resolve) => zstd.once("close", resolve));
+  let compressionError: Error | undefined;
+  // spawn emits an error on abort, including while the tar stream is still being written.
+  zstd.on("error", (error) => {
+    compressionError = error;
+    zstd.stdin.destroy(error);
+  });
+  zstd.stdin.on("error", (error) => { compressionError ??= error; });
   let stderr = "";
   zstd.stderr?.on("data", (chunk) => {
     stderr += String(chunk);
   });
   try {
-    await writePortableTarArchiveToStream(cwd, entries, zstd.stdin, timeout);
+    await writePortableTarArchiveToStream(cwd, entries, zstd.stdin, signal);
     zstd.stdin.end();
   } catch (error) {
     zstd.stdin.destroy();
     zstd.kill();
+    await closed;
     throw error;
   }
-  const code = await new Promise<number | null>((resolve, reject) => {
-    zstd.once("error", reject);
-    zstd.once("close", resolve);
-  });
+  const code = await closed;
+  if (compressionError) throw compressionError;
   if (code !== 0) throw new Error(`zstd archive compression failed with status ${code}: ${stderr.trim()}`);
 }
 
-async function writeWindowsTarArchiveToGzip(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, timeout: AbortSignal): Promise<void> {
+async function writeWindowsTarArchiveToGzip(cwd: string, entries: string[], archivePath: string, level: ArchiveCompressionLevel, signal: AbortSignal): Promise<void> {
+  signal.throwIfAborted();
   const gzip = createGzip({ level: level === "normal" ? 9 : 1 });
   const output = createWriteStream(archivePath, { mode: 0o600 });
-  const abort = () => gzip.destroy(new Error(formatArchiveTimeoutMessage()));
-  timeout.addEventListener("abort", abort, { once: true });
-  const completion = pipeline(gzip, output);
+  const completion = pipeline(gzip, output, { signal });
+  const writing = writePortableTarArchiveToStream(cwd, entries, gzip, signal).then(() => { gzip.end(); });
   try {
-    await writePortableTarArchiveToStream(cwd, entries, gzip, timeout);
-    gzip.end();
-    await completion;
+    await Promise.all([writing, completion]);
   } catch (error) {
     gzip.destroy();
     output.destroy();
-    await completion.catch(() => undefined);
+    await Promise.allSettled([writing, completion]);
     throw error;
-  } finally {
-    timeout.removeEventListener("abort", abort);
   }
 }
 
@@ -469,8 +497,9 @@ function createZstdCompressionTarget(archivePath: string, env: NodeJS.ProcessEnv
     input: zstd.stdin,
     pipe: zstd.stderr,
     done: new Promise<number | null>((resolve, reject) => {
-      zstd.once("error", reject);
-      zstd.once("close", resolve);
+      let error: Error | undefined;
+      zstd.on("error", (cause) => { error = cause; });
+      zstd.once("close", (code) => error ? reject(error) : resolve(code));
     }),
     terminate: () => zstd.kill("SIGTERM"),
     kill: () => zstd.kill("SIGKILL"),
@@ -483,8 +512,10 @@ async function writeNonWindowsTarArchiveFile(
   archivePath: string,
   listPath: string,
   createCompressionTarget: (env: NodeJS.ProcessEnv) => ArchiveCompressionTarget,
-  options?: { commandTimeoutMs?: number },
+  options?: ArchiveWriteOptions,
 ): Promise<number> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   await new Promise<void>((resolvePromise, rejectPromise) => {
     const scrubbedEnv = sweetCookieSafeStoragePasswordScrubbedEnv();
     const tarArgs = ["--null", "-cf", "-", "-C", cwd, "-T", basename(listPath)];
@@ -496,11 +527,12 @@ async function writeNonWindowsTarArchiveFile(
     const target = createCompressionTarget(scrubbedEnv);
 
     let stderr = "";
-    let settled = false;
     let timedOut = false;
+    let terminating = false;
     let targetDone = false;
     let targetCode: number | null | undefined;
     let targetError: Error | undefined;
+    let pipeError: Error | undefined;
     let timeout: NodeJS.Timeout | undefined;
     let killGraceTimer: NodeJS.Timeout | undefined;
     let tarCode: number | null | undefined;
@@ -509,36 +541,41 @@ async function writeNonWindowsTarArchiveFile(
     const clearTimers = () => {
       if (timeout) clearTimeout(timeout);
       if (killGraceTimer) clearTimeout(killGraceTimer);
+      signal?.removeEventListener("abort", onAbort);
     };
 
     const terminateChildren = () => {
-      tar.kill("SIGTERM");
-      target.terminate();
+      if (terminating) return;
+      terminating = true;
+      target.unpipe(tar.stdout);
+      if (tarCode === undefined) tar.kill("SIGTERM");
+      if (!targetDone) target.terminate();
       killGraceTimer = setTimeout(() => {
-        tar.kill("SIGKILL");
-        target.kill();
+        if (tarCode === undefined) tar.kill("SIGKILL");
+        if (!targetDone) target.kill();
       }, ARCHIVE_COMMAND_KILL_GRACE_MS);
       killGraceTimer.unref?.();
     };
 
-    const rejectOnce = (error: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimers();
-      terminateChildren();
-      rejectPromise(error);
-    };
+    const onAbort = () => terminateChildren();
 
     const finish = () => {
-      if (settled || tarCode === undefined || !targetDone) return;
-      settled = true;
+      if (tarCode === undefined || !targetDone) return;
       clearTimers();
+      if (signal?.aborted) {
+        rejectPromise(abortReason(signal));
+        return;
+      }
       if (timedOut) {
         rejectPromise(new Error(stderr || formatArchiveTimeoutMessage(commandTimeoutMs)));
         return;
       }
       if (targetError) {
         rejectPromise(targetError);
+        return;
+      }
+      if (pipeError) {
+        rejectPromise(pipeError);
         return;
       }
       if (tarCode === 0 && (targetCode === undefined || targetCode === 0)) {
@@ -553,12 +590,10 @@ async function writeNonWindowsTarArchiveFile(
       const normalized = error instanceof Error ? error : new Error(String(error));
       if (ARCHIVE_PIPE_FAILURE_ERROR_CODES.has(getErrorCode(normalized) ?? "")) {
         stderr = `${stderr}${stderr ? "\n" : ""}${normalized.message}`;
-        target.unpipe(tar.stdout);
-        terminateChildren();
-        finish();
-        return;
+      } else {
+        pipeError ??= normalized;
       }
-      rejectOnce(normalized);
+      terminateChildren();
     };
 
     if (commandTimeoutMs > 0) {
@@ -576,7 +611,7 @@ async function writeNonWindowsTarArchiveFile(
     target.pipe?.on("data", (data) => {
       stderr += String(data);
     });
-    tar.on("error", (error) => rejectOnce(error instanceof Error ? error : new Error(String(error))));
+    tar.on("error", handlePipeError);
     tar.stdout.on("error", handlePipeError);
     target.input.on("error", handlePipeError);
     tar.on("close", (code) => {
@@ -587,7 +622,7 @@ async function writeNonWindowsTarArchiveFile(
       (code) => {
         targetCode = code;
         targetDone = true;
-        if (code !== 0 && tarCode === undefined) terminateChildren();
+        if (code !== undefined && code !== 0 && tarCode === undefined) terminateChildren();
         finish();
       },
       (error) => {
@@ -597,10 +632,35 @@ async function writeNonWindowsTarArchiveFile(
         finish();
       },
     );
+    signal?.addEventListener("abort", onAbort, { once: true });
     tar.stdout.pipe(target.input);
   });
 
   return (await stat(archivePath)).size;
+}
+
+async function writeWindowsArchiveFile(
+  cwd: string,
+  entries: string[],
+  archivePath: string,
+  level: ArchiveCompressionLevel,
+  write: typeof writeWindowsTarArchiveToZstd,
+  options?: ArchiveWriteOptions,
+): Promise<number> {
+  const timeoutController = new AbortController();
+  const timeout = setTimeout(() => timeoutController.abort(), options?.commandTimeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS);
+  const combined = linkAbortSignals(timeoutController.signal, options?.signal);
+  try {
+    await write(cwd, entries, archivePath, level, combined.signal);
+    return (await stat(archivePath)).size;
+  } catch (error) {
+    if (options?.signal?.aborted) throw abortReason(options.signal);
+    if (timeoutController.signal.aborted) throw new Error(formatArchiveTimeoutMessage(options?.commandTimeoutMs));
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    combined.unlink?.();
+  }
 }
 
 async function writeTarGzipArchiveFile(
@@ -609,22 +669,10 @@ async function writeTarGzipArchiveFile(
   archivePath: string,
   listPath: string,
   level: ArchiveCompressionLevel,
-  options?: { commandTimeoutMs?: number },
+  options?: ArchiveWriteOptions,
 ): Promise<number> {
   if (process.platform === "win32") {
-    const timeoutController = new AbortController();
-    const timeout = setTimeout(() => timeoutController.abort(), options?.commandTimeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS);
-    try {
-      await writeWindowsTarArchiveToGzip(cwd, entries, archivePath, level, timeoutController.signal);
-      return (await stat(archivePath)).size;
-    } catch (error) {
-      if (timeoutController.signal.aborted) {
-        throw new Error(formatArchiveTimeoutMessage(options?.commandTimeoutMs));
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-    }
+    return writeWindowsArchiveFile(cwd, entries, archivePath, level, writeWindowsTarArchiveToGzip, options);
   }
 
   return writeNonWindowsTarArchiveFile(cwd, archivePath, listPath, () => createGzipCompressionTarget(archivePath, level), options);
@@ -636,22 +684,10 @@ async function writeZstdArchiveFile(
   archivePath: string,
   listPath: string,
   level: ArchiveCompressionLevel,
-  options?: { commandTimeoutMs?: number },
+  options?: ArchiveWriteOptions,
 ): Promise<number> {
   if (process.platform === "win32") {
-    const timeoutController = new AbortController();
-    const timeout = setTimeout(() => timeoutController.abort(), options?.commandTimeoutMs ?? ARCHIVE_COMMAND_TIMEOUT_MS);
-    try {
-      await writeWindowsTarArchiveToZstd(cwd, entries, archivePath, level, timeoutController.signal);
-      return (await stat(archivePath)).size;
-    } catch (error) {
-      if (timeoutController.signal.aborted) {
-        throw new Error(formatArchiveTimeoutMessage(options?.commandTimeoutMs));
-      }
-      throw error;
-    } finally {
-      clearTimeout(timeout);
-    }
+    return writeWindowsArchiveFile(cwd, entries, archivePath, level, writeWindowsTarArchiveToZstd, options);
   }
 
   return writeNonWindowsTarArchiveFile(cwd, archivePath, listPath, (env) => createZstdCompressionTarget(archivePath, env, level), options);
@@ -663,9 +699,10 @@ async function writeArchiveFile(
   archivePath: string,
   listPath: string,
   level: ArchiveCompressionLevel,
-  options?: { commandTimeoutMs?: number; archiveFormat?: OracleArchiveFormat },
+  options?: ArchiveWriteOptions,
 ): Promise<number> {
-  await writeFile(listPath, Buffer.from(`${entries.join("\0")}\0`), { mode: 0o600 });
+  options?.signal?.throwIfAborted();
+  await writeFile(listPath, Buffer.from(`${entries.join("\0")}\0`), { mode: 0o600, signal: options?.signal });
   await rm(archivePath, { force: true }).catch(() => undefined);
 
   const archiveFormat = options?.archiveFormat ?? DEFAULT_ARCHIVE_FORMAT;
@@ -678,11 +715,14 @@ export async function createArchiveForTesting(
   cwd: string,
   files: string[],
   archivePath: string,
-  options?: { maxBytes?: number; adaptivePruneMinBytes?: number; commandTimeoutMs?: number; archiveFormat?: OracleArchiveFormat },
+  options?: ArchiveWriteOptions & { maxBytes?: number; adaptivePruneMinBytes?: number },
 ): Promise<ArchiveCreationResult> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   const archiveInputs = resolveArchiveInputs(cwd, files);
   const wholeRepoSelection = isWholeRepoArchiveSelection(archiveInputs);
-  let expandedEntries = await resolveExpandedArchiveEntriesFromInputs(cwd, archiveInputs);
+  let expandedEntries = await resolveExpandedArchiveEntriesFromInputs(cwd, archiveInputs, signal);
+  signal?.throwIfAborted();
   if (expandedEntries.length === 0) {
     throw new Error("Oracle archive inputs are empty after default exclusions");
   }
@@ -694,10 +734,7 @@ export async function createArchiveForTesting(
   const autoPrunedPrefixes: ArchiveSizeBreakdownRow[] = [];
   let initialArchiveBytes: number | undefined;
   const probePath = join(listDir, `probe.${options?.archiveFormat ?? DEFAULT_ARCHIVE_FORMAT}`);
-  const build = (level: ArchiveCompressionLevel) => writeArchiveFile(cwd, expandedEntries, level === "normal" ? archivePath : probePath, listPath, level, {
-    commandTimeoutMs: options?.commandTimeoutMs,
-    archiveFormat: options?.archiveFormat,
-  });
+  const build = (level: ArchiveCompressionLevel) => writeArchiveFile(cwd, expandedEntries, level === "normal" ? archivePath : probePath, listPath, level, options);
 
   try {
     let archiveBytes = await build("normal");
@@ -732,18 +769,34 @@ export async function createArchiveForTesting(
         throw new Error(formatArchiveOversizeError({ archiveBytes, maxBytes, entrySizes: entrySizes.filter((entry) => included.has(entry.relativePath)), autoPrunedPrefixes, adaptivePruneMinBytes }));
       }
     }
+    signal?.throwIfAborted();
+    const sha256 = await sha256File(archivePath);
+    signal?.throwIfAborted();
     return {
-      sha256: await sha256File(archivePath),
+      sha256,
       archiveBytes,
       initialArchiveBytes,
       autoPrunedPrefixes,
       includedEntries: [...expandedEntries],
     };
+  } catch (error) {
+    if (signal?.aborted) {
+      await rm(archivePath, { force: true }).catch(() => undefined);
+      throw abortReason(signal);
+    }
+    throw error;
   } finally {
     await rm(listDir, { recursive: true, force: true }).catch(() => undefined);
   }
 }
 
-export async function createArchive(cwd: string, files: string[], archivePath: string, maxBytes = DEFAULT_MAX_ARCHIVE_BYTES, archiveFormat: OracleArchiveFormat = DEFAULT_ARCHIVE_FORMAT): Promise<ArchiveCreationResult> {
-  return createArchiveForTesting(cwd, files, archivePath, { maxBytes, archiveFormat });
+export async function createArchive(
+  cwd: string,
+  files: string[],
+  archivePath: string,
+  maxBytes = DEFAULT_MAX_ARCHIVE_BYTES,
+  archiveFormat: OracleArchiveFormat = DEFAULT_ARCHIVE_FORMAT,
+  options?: { signal?: AbortSignal },
+): Promise<ArchiveCreationResult> {
+  return createArchiveForTesting(cwd, files, archivePath, { maxBytes, archiveFormat, signal: options?.signal });
 }
