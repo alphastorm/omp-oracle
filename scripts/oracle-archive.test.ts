@@ -277,3 +277,8 @@ test("keystores and env credentials are excluded while env templates in any case
   assert.deepEqual(await expand(cwd, ["."]), [".ENV.EXAMPLE", ".env.defaults", "legacy.KEY"]);
   assert.deepEqual(await expand(cwd, ["a.jks", ".Env.Local"]), [".Env.Local", "a.jks"]);
 });
+
+test("Grok's compressed upload ceiling uses decimal megabytes", async () => {
+  const { resolveOracleProviderArchivePlan } = await import("../extensions/oracle/lib/provider-capabilities.ts");
+  assert.equal(resolveOracleProviderArchivePlan("grok").maxArchiveBytes, 150_000_000);
+});

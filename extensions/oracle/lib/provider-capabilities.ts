@@ -27,7 +27,8 @@ const ORACLE_PROVIDER_ARCHIVE_PLANS: Record<OracleProvider, OracleProviderArchiv
     provider: "grok",
     archiveFormat: "tar.gz",
     archiveExtension: "tar.gz",
-    maxArchiveBytes: 200 * 1024 * 1024,
+    // Grok's consumer FAQ specifies 150 MB per file, not 150 MiB.
+    maxArchiveBytes: 150_000_000,
     requiresZstd: false,
   },
 };

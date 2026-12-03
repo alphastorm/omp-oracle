@@ -10,7 +10,7 @@ Each job, meaning one submitted request, sends your prompt and one archive of se
 
 When you run `/oracle` or `/oracle-followup`, the host agent chooses the `files` paths. The dispatch prompt tells it to archive the whole project for a broad request, and the target files plus nearby code for a narrow one. Name the paths in your request to control what is archived.
 
-OMP Oracle adds no telemetry, analytics, or hosted control plane; the browser makes the ordinary web requests required to load and run the provider's web app. Archives have a per-provider upload ceiling: `250 MiB` as `.tar.zst` for ChatGPT, and `200 MiB` as `.tar.gz` for Grok. Oversize selections are pruned locally (for whole-repo `.` inputs) or rejected locally with `archive_too_large` before a job is created; nothing is partially uploaded.
+OMP Oracle adds no telemetry, analytics, or hosted control plane; the browser makes the ordinary web requests required to load and run the provider's web app. Archives have a per-provider upload ceiling: `250 MiB` as `.tar.zst` for ChatGPT, and `150 MB` as `.tar.gz` for Grok. Oversize selections are pruned locally (for whole-repo `.` inputs) or rejected locally with `archive_too_large` before a job is created; nothing is partially uploaded.
 
 Prompts travel to `agent-browser`, the local browser-automation CLI, on standard input rather than command-line arguments: ChatGPT uses JSON `batch` input and Grok uses `eval --stdin` (with `AGENT_BROWSER_NO_WEBMCP=1` and `AGENT_BROWSER_NO_VERSION_CHECK=1`; see [Driver execution and prompt insertion](ARCHITECTURE.md#driver-execution-and-prompt-insertion)). Keeping prompts off process arguments avoids per-argument OS limits and hides prompt text from local process listings.
 

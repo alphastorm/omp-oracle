@@ -14,7 +14,7 @@ Companion guides: [Documentation index](README.md) · [Operations guide](OPERATI
 OMP Oracle lets users and coding agents consult ChatGPT or Grok through an existing signed-in web subscription instead of an API key, while keeping every run asynchronous, bounded, and durable on disk:
 
 - Accept manual submissions via `/oracle <request>` and `/oracle-followup <job-id> <request>`, model-driven tool calls via `oracle_submit`, and model-free driver calls via `/oracle-run`.
-- Upload a mandatory project context archive on every job: `.tar.zst` up to the `250 MiB` upload ceiling for ChatGPT and `.tar.gz` up to `200 MiB` for Grok.
+- Upload a mandatory project context archive on every job: `.tar.zst` up to the `250 MiB` upload ceiling for ChatGPT and `.tar.gz` up to `150 MB` for Grok.
 - Execute browser automation in a detached Node worker process so the host session turn returns as soon as admission or queueing is persisted.
 - Store job metadata, saved response Markdown, turn-capture provenance, and validated downloads in `${PI_ORACLE_JOBS_DIR:-/tmp}/oracle-<job-id>/`, and send at most one automatic wake-up when a job reaches a terminal state.
 - Require a persisted host session file (`--no-session` and in-memory sessions are refused) so every job has an owning session for its wake-up; legacy jobs recorded without `sessionId` remain readable by `projectId` as manual status-only records and are never rebound to another session.
@@ -125,7 +125,7 @@ Every request passes through host-side readiness and archive packing before a de
 
 1. Call `oracle_preflight` first, passing `provider: "grok"` when the user asks for Grok (or `followUpJobId` on `/oracle-followup`, or `chatGptConversationId` when continuing a browser-created ChatGPT thread).
 2. Stop and report the blocker if `oracle_preflight` returns `ready: false`; never call `oracle_auth` automatically during `/oracle` preparation.
-3. Classify whether the request is narrow or repo-wide, favoring context-rich archives when they fit within the upload ceiling (`250 MiB` for ChatGPT, `200 MiB` for Grok).
+3. Classify whether the request is narrow or repo-wide, favoring context-rich archives when they fit within the upload ceiling (`250 MiB` for ChatGPT, `150 MB` for Grok).
 4. Include target files plus adjacent tests, docs, configs, and modules for narrow requests, or pass `.` for broad requests (writing a tracked diff file under `.pi/` first when git history matters, because `.git` is excluded by default).
 5. Treat a pre-dispatch `oracle_submit` failure with `archive_too_large` as a retryable selection miss: use the size breakdown and `autoPrunedPrefixes` to narrow `files` and retry once, up to two total `oracle_submit` attempts.
 6. Call `oracle_submit` and end the turn with a terse dispatch summary so the session returns to idle for the completion wake-up, never polling `oracle_read` in a loop.

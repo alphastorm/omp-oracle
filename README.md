@@ -153,7 +153,7 @@ Example requests:
 | Provider | How a job selects it | Archive format | Upload ceiling |
 | --- | --- | --- | --- |
 | ChatGPT | The default provider; takes one preset from the table below | `.tar.zst` | 250 MiB |
-| Grok | Ask for Grok in your request, or set `defaults.provider` to `"grok"`; `heavy` is the only mode | `.tar.gz` | 200 MiB |
+| Grok | Ask for Grok in your request, or set `defaults.provider` to `"grok"`; `heavy` is the only mode | `.tar.gz` | 150 MB |
 
 | Preset id | Label |
 | --- | --- |
