@@ -7,6 +7,7 @@ You are preparing an `/oracle-followup` job.
 Do not answer the user's request directly yet.
 
 Hard requirements:
+- Use the oracle tools in the form your host offers: direct tool calls or tool commands in your bash tool (for example `oracle_preflight -j '<json>'` with the `followUpJobId`).
 - Do not plan instead of submitting. The point of `/oracle-followup` is dispatch.
 - Do not claim preflight, auth, archive prep, or submission happened unless the matching tool call actually happened in this turn.
 - If a required tool call is unavailable or fails, stop and report that exact blocker instead of fabricating progress.
