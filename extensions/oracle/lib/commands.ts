@@ -8,7 +8,7 @@ import { readFile } from "node:fs/promises";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { formatOracleCancelOutcome, formatOracleJobSummary } from "../shared/job-observability-helpers.mjs";
 import { runOracleAuthBootstrap } from "./auth.js";
-import { normalizeOracleProviderAlias, type OracleProvider } from "./config.js";
+import { normalizeOracleProviderAlias, ORACLE_PROVIDERS, type OracleProvider } from "./config.js";
 import { isOracleProjectTrusted } from "./trust.js";
 import {
   cancelOracleJob,
@@ -94,6 +94,21 @@ function emitCommandOutput(pi: ExtensionAPI, ctx: ExtensionCommandContext, messa
   });
 }
 
+type OracleArgumentCompletion = { value: string; label: string; description?: string };
+
+const AUTH_COMPLETIONS = ORACLE_PROVIDERS.map((provider) => ({
+  value: provider,
+  label: provider,
+  description: `Sync ${provider === "grok" ? "Grok" : "ChatGPT"} cookies`,
+}));
+const CLEAN_COMPLETIONS = [{ value: "all", label: "all", description: "Clean terminal oracle jobs in this project" }];
+
+function completeFrom(items: readonly OracleArgumentCompletion[], prefix: string): OracleArgumentCompletion[] | null {
+  const query = prefix.trim().toLowerCase();
+  const matches = items.filter(({ value }) => value.startsWith(query));
+  return matches.length > 0 ? matches : null;
+}
+
 export function registerOracleCommands(pi: ExtensionAPI, authWorkerPath: string, workerPath: string): void {
   async function inspectJob(args: string, ctx: ExtensionCommandContext, options: { source: "oracle_status" | "oracle_read_command" }): Promise<void> {
     const responsePreview = options.source === "oracle_read_command";
@@ -128,6 +143,7 @@ export function registerOracleCommands(pi: ExtensionAPI, authWorkerPath: string,
 
   pi.registerCommand("oracle-auth", {
     description: "Sync ChatGPT or Grok cookies from the configured local browser profile into the provider auth seed profile",
+    getArgumentCompletions: (prefix) => completeFrom(AUTH_COMPLETIONS, prefix),
     handler: async (args, ctx) => {
       try {
         const provider = parseOracleAuthProvider(args);
@@ -185,6 +201,7 @@ export function registerOracleCommands(pi: ExtensionAPI, authWorkerPath: string,
 
   pi.registerCommand("oracle-clean", {
     description: "Remove oracle temp files for terminal jobs; recently woken jobs may stay retained briefly",
+    getArgumentCompletions: (prefix) => completeFrom(CLEAN_COMPLETIONS, prefix),
     handler: async (args, ctx: ExtensionCommandContext) => {
       const target = args.trim();
       if (!target) {

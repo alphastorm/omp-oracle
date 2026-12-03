@@ -139,6 +139,30 @@ test("runtime cleanup closes listed sessions only", { skip: process.platform ===
   }
 });
 
+test("oracle auth and clean suggest only matching argument values", () => {
+  const harness = createPiHarness();
+  oracleExtension(harness);
+
+  for (const [command, prefix, expected] of [
+    ["oracle-auth", "", ["chatgpt", "grok"]],
+    ["oracle-auth", "ch", ["chatgpt"]],
+    ["oracle-auth", " G ", ["grok"]],
+    ["oracle-auth", "x", null],
+    ["oracle-auth", "grok extra", null],
+    ["oracle-clean", "a", ["all"]],
+    ["oracle-clean", "job-id", null],
+  ] as const) {
+    const suggest = harness.commands.get(command)?.getArgumentCompletions;
+    assert.ok(typeof suggest === "function", `/${command} should offer argument completions`);
+    const choices = suggest(prefix);
+    assert.deepEqual(
+      choices && choices.map(({ value, label }: { value: string; label: string }) => [value, label]),
+      expected && expected.map((value) => [value, value]),
+      `/${command} with argument prefix ${JSON.stringify(prefix)}`,
+    );
+  }
+});
+
 test("interactive oracle input consumes rejected and throwing host submissions without unhandled rejections", async (t) => {
   for (const variant of ["throw", "reject", "void", "stale-ui"] as const) {
     await t.test(variant, async () => {
