@@ -6,10 +6,11 @@
 
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-helpers.mjs";
+import { agentBrowserSpawnOptions } from "./agent-browser-env.mjs";
 import { sleep } from "./time-helpers.mjs";
 
 /** @typedef {import("./process-helpers.d.mts").OracleTrackedProcessOptions} OracleTrackedProcessOptions */
@@ -131,28 +132,9 @@ export function resolveNodeExecutable() {
  * @returns {string}
  */
 export function resolveAgentBrowserBinary(env = process.env) {
-  return [env.AGENT_BROWSER_PATH, "/opt/homebrew/bin/agent-browser", "/usr/local/bin/agent-browser"].find(
+  return [env.AGENT_BROWSER_PATH && resolve(env.AGENT_BROWSER_PATH), "/opt/homebrew/bin/agent-browser", "/usr/local/bin/agent-browser"].find(
     (candidate) => typeof candidate === "string" && candidate && existsSync(candidate),
   ) || "agent-browser";
-}
-
-/**
- * Turn off agent-browser's experimental WebMCP support for every driver command this process
- * runs. From 0.36 the driver enables WebMCP in the Chrome it launches and appends page-provided
- * tool announcements to the text output of `eval`, `get url`, `snapshot`, and `get text`, which the
- * workers parse. Oracle uses no page tools, and earlier drivers ignore the variable.
- * @param {NodeJS.ProcessEnv} [env]
- */
-export function applyAgentBrowserEnvDefaults(env = process.env) {
-  env.AGENT_BROWSER_NO_WEBMCP = "1";
-  env.AGENT_BROWSER_NO_VERSION_CHECK = "1";
-}
-
-/** @param {NodeJS.ProcessEnv} [env] */
-export function withAgentBrowserEnvDefaults(env = process.env) {
-  const defaults = { ...env };
-  applyAgentBrowserEnvDefaults(defaults);
-  return defaults;
 }
 
 /** Resolve exactly as agent-browser v0.41.2's get_socket_dir, including namespaces.
@@ -196,7 +178,7 @@ export async function removeAgentBrowserSessionSidecars(sessionName, env = proce
  * @returns {Promise<boolean>}
  */
 async function agentBrowserSessionListed(binary, sessionName) {
-  const result = await runCommand(binary, ["session", "list"], { allowFailure: true, timeoutMs: 5_000, env: withAgentBrowserEnvDefaults() });
+  const result = await runCommand(binary, ["session", "list"], { allowFailure: true, timeoutMs: 5_000, ...agentBrowserSpawnOptions() });
   if (result.code !== 0) throw new Error(`agent-browser session inventory is unavailable: ${result.stderr || result.stdout || `exit code ${result.code}`}`);
   return result.stdout.split("\n").some((line) => line.trim() === sessionName);
 }
@@ -218,7 +200,7 @@ export async function closeAgentBrowserSession(binary, sessionArgs, sessionName,
     await removeAgentBrowserSessionSidecars(sessionName);
     return false;
   }
-  const result = await runCommand(binary, [...sessionArgs, "close"], { allowFailure: true, timeoutMs, killGraceMs, env: withAgentBrowserEnvDefaults() });
+  const result = await runCommand(binary, [...sessionArgs, "close"], { allowFailure: true, timeoutMs, killGraceMs, ...agentBrowserSpawnOptions() });
   if (result.code !== 0) throw new Error(result.stderr || result.stdout || `agent-browser close exited with code ${result.code}`);
   const deadline = Date.now() + timeoutMs;
   while (await agentBrowserSessionListed(binary, sessionName)) {

@@ -19,7 +19,7 @@ import {
   shouldRemoveJobArchive,
 } from "../shared/job-coordination-helpers.mjs";
 import { appendOracleJobLifecycleEvent, applyOracleJobCleanupWarnings, clearOracleJobCleanupState, TERMINAL_ORACLE_JOB_STATUSES, timedOutRecollectionBinding, transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
-import { closeAgentBrowserSession, applyAgentBrowserEnvDefaults, killProcess, killProcessTree, readProcessStartedAt, resolveAgentBrowserBinary, runCommand as spawnCommand, spawnDetachedNodeProcess, terminateTrackedProcess } from "../shared/process-helpers.mjs";
+import { closeAgentBrowserSession, killProcess, killProcessTree, readProcessStartedAt, resolveAgentBrowserBinary, runCommand as spawnCommand, spawnDetachedNodeProcess, terminateTrackedProcess } from "../shared/process-helpers.mjs";
 import { getOracleJobsDir, getOracleStateDir, isTrustedOracleJobDir, isValidOracleJobId, listTrustedOracleJobIds } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
@@ -132,7 +132,6 @@ const AGENT_BROWSER_BIN = resolveAgentBrowserBinary();
 const CHROME_DEVTOOLS_READY_TIMEOUT_MS = 15_000;
 const CP_BIN = process.env.PI_ORACLE_CP_PATH?.trim() || "cp";
 scrubSweetCookieSafeStoragePasswordEnv();
-applyAgentBrowserEnvDefaults();
 
 // Failures callers must tell apart carry a stable code into job.json (errorCode) and tool results.
 class OracleWorkerError extends Error {

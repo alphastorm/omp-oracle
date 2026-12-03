@@ -1,5 +1,6 @@
 // Bounded agent-browser execution; never retry a command that may already have run.
 import { CommandTimeoutError, runCommand } from "../shared/process-helpers.mjs";
+import { agentBrowserSpawnOptions } from "../shared/agent-browser-env.mjs";
 
 export const AGENT_BROWSER_TIMEOUTS = { default: 60_000, open: 90_000, connect: 30_000, batch: 120_000, status: 15_000, diagnostics: 15_000 };
 
@@ -32,7 +33,7 @@ export function createAgentBrowserRunner({ binary, baseArgs, beforeCommand, conn
   }
   async function streamStatus() {
     await checkIdentity();
-    const result = await runCommand(binary, [...baseArgs(), "--json", "stream", "status"], { allowFailure: true, timeoutMs: AGENT_BROWSER_TIMEOUTS.status });
+    const result = await runCommand(binary, [...baseArgs(), "--json", "stream", "status"], { ...agentBrowserSpawnOptions(), allowFailure: true, timeoutMs: AGENT_BROWSER_TIMEOUTS.status });
     try { return JSON.parse(result.stdout || "{}").data || {}; } catch { return {}; }
   }
   /** @param {string[]} args @param {import("../shared/process-helpers.d.mts").OracleRunCommandOptions} [options] */
@@ -40,7 +41,7 @@ export function createAgentBrowserRunner({ binary, baseArgs, beforeCommand, conn
     if (args[0] === "wait" && /^\d+$/.test(args[1] || "")) throw new Error("numeric agent-browser waits must use sleep()");
     await checkIdentity();
     try {
-      return await runCommand(binary, [...baseArgs(), ...args], { ...options, timeoutMs: resolveAgentBrowserTimeoutMs(args, options.timeoutMs) });
+      return await runCommand(binary, [...baseArgs(), ...args], { ...options, ...agentBrowserSpawnOptions(options.env), timeoutMs: resolveAgentBrowserTimeoutMs(args, options.timeoutMs) });
     } catch (error) {
       if (connectionCheckEnabled()) {
         const status = await streamStatus().catch(() => ({}));

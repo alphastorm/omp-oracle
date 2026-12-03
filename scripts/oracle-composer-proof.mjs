@@ -8,13 +8,13 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { sleep } from '../extensions/oracle/shared/time-helpers.mjs';
-import { applyAgentBrowserEnvDefaults } from '../extensions/oracle/shared/process-helpers.mjs';
+import { agentBrowserSpawnOptions } from '../extensions/oracle/shared/agent-browser-env.mjs';
+import { resolveAgentBrowserBinary } from '../extensions/oracle/shared/process-helpers.mjs';
 import { AGENT_BROWSER_TIMEOUTS, batchInvocation, parseEvalResult } from '../extensions/oracle/worker/agent-browser-helpers.mjs';
 import { composerTextDigest, composerTextDigestExpression } from '../extensions/oracle/worker/chatgpt-ui-helpers.mjs';
 import { parseSnapshotEntries } from '../extensions/oracle/worker/artifact-heuristics.mjs';
 import { CHATGPT_ADD_FILES_LABEL, CHATGPT_COMPOSER_EDITOR_SELECTOR, CHATGPT_DEEP_RESEARCH_MENTION_SELECTOR, isChatGptComposerEntry, isDeepResearchMenuEntry, snapshotHasDeepResearchPill } from '../extensions/oracle/worker/chatgpt-ui-helpers.mjs';
 
-applyAgentBrowserEnvDefaults();
 const researchTool = process.argv.includes('--research-tool');
 const [session, target, draftFile, existingDraftFile] = process.argv.slice(2).filter(v => v !== '--research-tool');
 assert(session && target, 'Supply an existing pinned diagnostic session and its owned target ID');
@@ -22,9 +22,9 @@ const endpoint = process.env.ORACLE_COMPOSER_CDP_URL;
 assert(endpoint, 'Set ORACLE_COMPOSER_CDP_URL to the DevTools HTTP origin of the signed-in browser to drive; there is no default, so the probe never lands in another account');
 console.log(JSON.stringify({ event: `Driving the browser at ${endpoint}` }));
 const prefix = ['--session', session, '--cdp', endpoint, '--pin-tab'];
-const binary = process.env.AGENT_BROWSER_PATH || '/opt/homebrew/bin/agent-browser';
+const binary = resolveAgentBrowserBinary();
 const run = (args, input, timeoutMs = 35000) => execFileSync(binary, [...prefix, ...args], {
-  encoding: 'utf8', input, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024,
+  ...agentBrowserSpawnOptions(), encoding: 'utf8', input, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024,
 });
 const tabs = JSON.parse(run(['--json', 'tab', 'list'])).data.tabs;
 assert(tabs.some(t => t.targetId === target && t.active), 'Refusing a tab not owned by this probe');
