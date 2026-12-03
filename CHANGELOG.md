@@ -20,6 +20,10 @@ history is kept below the divider.
 
 - document how to reconnect the Oh My Pi 19.1+ relay after its port changes and surface the recovery step in `relay_unavailable` errors
 
+### Fixed
+
+- cancelling `oracle_submit` before dispatch stops archive creation or admission without starting a worker
+
 ## 0.4.16 - 2026-11-16
 
 ### Fixed
