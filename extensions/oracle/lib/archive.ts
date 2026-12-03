@@ -94,7 +94,6 @@ const DEFAULT_ARCHIVE_EXCLUDED_FILES = new Set([
   ".coverage",
   ".git",
   ".DS_Store",
-  ".env",
   ".netrc",
   ".npmrc",
   ".pypirc",
@@ -110,10 +109,10 @@ const DEFAULT_ARCHIVE_EXCLUDED_DATABASE_SUFFIXES = [".db", ".sqlite", ".sqlite3"
 const DEFAULT_ARCHIVE_EXCLUDED_SUFFIXES = [
   ...DEFAULT_ARCHIVE_EXCLUDED_DATABASE_SUFFIXES,
   ...DEFAULT_ARCHIVE_EXCLUDED_DATABASE_SUFFIXES.flatMap((suffix) => ["-wal", "-shm", "-journal"].map((sidecar) => `${suffix}${sidecar}`)),
-  ".key", ".p12", ".pfx", ".pyc", ".pyd", ".pyo", ".pem", ".tsbuildinfo", ".tfstate",
+  ".jks", ".key", ".keystore", ".p12", ".pfx", ".pyc", ".pyd", ".pyo", ".pem", ".tsbuildinfo", ".tfstate",
 ];
 const DEFAULT_ARCHIVE_EXCLUDED_SUBSTRINGS = [".tfstate."];
-const DEFAULT_ARCHIVE_EXCLUDED_ENV_ALLOWLIST = new Set([".env.dist", ".env.example", ".env.sample", ".env.template"]);
+const DEFAULT_ARCHIVE_EXCLUDED_ENV_ALLOWLIST = new Set([".env.defaults", ".env.dist", ".env.example", ".env.sample", ".env.template"]);
 const DEFAULT_ARCHIVE_EXCLUDED_PATH_SEQUENCES = [[".yarn", "cache"]] as const;
 const ADAPTIVE_ARCHIVE_PRUNE_DIR_NAMES_ANYWHERE = new Set(["build", "dist", "out", "coverage", "htmlcov", "tmp", "temp", ".tmp"]);
 const ADAPTIVE_ARCHIVE_PRUNE_PROTECTED_ANCESTOR_DIR_NAMES = new Set(["src", "source", "sources", "lib"]);
@@ -229,7 +228,8 @@ function shouldExcludeArchivePath(relativePath: string, isDirectory: boolean, op
     return false;
   }
   if (DEFAULT_ARCHIVE_EXCLUDED_FILES.has(name)) return true;
-  if (name.startsWith(".env.") && !DEFAULT_ARCHIVE_EXCLUDED_ENV_ALLOWLIST.has(name)) return true;
+  const lower = name.toLowerCase();
+  if (lower === ".env" || (lower.startsWith(".env.") && !DEFAULT_ARCHIVE_EXCLUDED_ENV_ALLOWLIST.has(lower))) return true;
   if (DEFAULT_ARCHIVE_EXCLUDED_SUFFIXES.some((suffix) => name.endsWith(suffix))) return true;
   if (DEFAULT_ARCHIVE_EXCLUDED_SUBSTRINGS.some((needle) => name.includes(needle))) return true;
   return false;
