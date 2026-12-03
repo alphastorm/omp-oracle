@@ -24,6 +24,10 @@ history is kept below the divider.
 
 - cancelling `oracle_submit` before dispatch stops archive creation or admission without starting a worker
 
+### Fixed
+
+- show the cause and redacted output when a Crabbox target tool probe fails
+
 ## 0.4.16 - 2026-11-16
 
 ### Fixed
