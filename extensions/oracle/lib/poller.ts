@@ -96,8 +96,7 @@ export function getPollerSessionKey(sessionFile: string | undefined, cwd: string
   return `${projectId}::${sessionId}`;
 }
 
-function jobMatchesContext(job: { projectId: string; sessionId: string }, sessionFile: string | undefined, cwd: string): boolean {
-  const projectId = getProjectId(cwd);
+function jobMatchesContext(job: { projectId: string; sessionId: string }, sessionFile: string | undefined, cwd: string, projectId = getProjectId(cwd)): boolean {
   const sessionId = getSessionId(sessionFile, projectId);
   return job.projectId === projectId && job.sessionId === sessionId;
 }
@@ -106,25 +105,35 @@ function getWakeupTargetLeaseKey(sessionKey: string, processPid = process.pid, p
   return `${sessionKey}::${processPid}::${processStartedAt}`;
 }
 
-async function collectLiveWakeupTargetLeases(now = Date.now()): Promise<Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }>> {
-  const liveTargets: Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }> = [];
-  const leases = listLeaseMetadata<OracleWakeupTargetLeaseMetadata>(WAKEUP_TARGET_LEASE_KIND);
-  await primeProcessStartedAt(leases.map((lease) => lease?.processPid));
-  for (const lease of leases) {
-    const sessionKey = `${lease?.projectId ?? ""}::${lease?.sessionId ?? ""}`;
+/** Releases wake-up targets that are malformed, stale, or whose process is gone, without reading the process table. */
+async function releaseDeadWakeupTargetLeases(now = Date.now()): Promise<OracleWakeupTargetLeaseMetadata[]> {
+  const remaining: OracleWakeupTargetLeaseMetadata[] = [];
+  for (const lease of listLeaseMetadata<OracleWakeupTargetLeaseMetadata>(WAKEUP_TARGET_LEASE_KIND)) {
     const leaseKey = lease?.leaseKey;
-    const currentStartedAt = readProcessStartedAt(lease?.processPid);
     const updatedAtMs = parseTimestamp(lease?.updatedAt);
     const stale = updatedAtMs !== undefined && now - updatedAtMs > WAKEUP_TARGET_STALE_MS;
     const missingIdentity = !lease?.projectId || !lease?.sessionId || !lease?.processPid || !leaseKey;
-    const deadProcess = !missingIdentity && (!isProcessAlive(lease.processPid) || !currentStartedAt || (lease.processStartedAt && currentStartedAt !== lease.processStartedAt));
-    if (missingIdentity || deadProcess || stale) {
-      if (leaseKey) {
-        await releaseLease(WAKEUP_TARGET_LEASE_KIND, leaseKey).catch(() => undefined);
-      }
+    if (missingIdentity || stale || !isProcessAlive(lease.processPid)) {
+      if (leaseKey) await releaseLease(WAKEUP_TARGET_LEASE_KIND, leaseKey).catch(() => undefined);
       continue;
     }
-    liveTargets.push({ ...lease, sessionKey } as OracleWakeupTargetLeaseMetadata & { sessionKey: string });
+    remaining.push(lease);
+  }
+  return remaining;
+}
+
+async function collectLiveWakeupTargetLeases(now = Date.now()): Promise<Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }>> {
+  const leases = await releaseDeadWakeupTargetLeases(now);
+  await primeProcessStartedAt(leases.map((lease) => lease.processPid));
+  const liveTargets: Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }> = [];
+  for (const lease of leases) {
+    // A pid whose start time is unreadable or differs from the lease's now belongs to another process.
+    const currentStartedAt = readProcessStartedAt(lease.processPid);
+    if (!currentStartedAt || (lease.processStartedAt && currentStartedAt !== lease.processStartedAt)) {
+      await releaseLease(WAKEUP_TARGET_LEASE_KIND, lease.leaseKey).catch(() => undefined);
+      continue;
+    }
+    liveTargets.push({ ...lease, sessionKey: `${lease.projectId}::${lease.sessionId}` });
   }
   return liveTargets;
 }
@@ -142,10 +151,11 @@ function jobCanNotifyContext(
   sessionFile: string | undefined,
   cwd: string,
   liveWakeupTargets: Set<string>,
+  projectId = getProjectId(cwd),
 ): boolean {
   if (!hasPersistedOriginSession(job)) return false;
-  if (jobMatchesContext(job, sessionFile, cwd)) return true;
-  return job.projectId === getProjectId(cwd) && !jobHasLiveWakeupTarget(job, liveWakeupTargets);
+  if (jobMatchesContext(job, sessionFile, cwd, projectId)) return true;
+  return job.projectId === projectId && !jobHasLiveWakeupTarget(job, liveWakeupTargets);
 }
 
 function snapshotPollerContext(ctx: ExtensionContext): OraclePollerContextSnapshot {
@@ -172,38 +182,41 @@ function canDeliverWakeup(snapshot: OraclePollerContextSnapshot, lifecycle: Orac
   }
 }
 
-function getJobCountsForSession(sessionFile: string | undefined, cwd: string): { active: number; queued: number } {
-  if (!sessionFile) return { active: 0, queued: 0 };
+function listSessionJobs(snapshot: OraclePollerContextSnapshot): OraclePollerJob[] {
   return listOracleJobDirs()
     .map((jobDir) => readJob(jobDir))
-    .filter((job): job is NonNullable<typeof job> => Boolean(job))
-    .filter((job) => jobMatchesContext(job, sessionFile, cwd))
-    .reduce(
-      (counts, job) => {
-        if (job.status === "queued") counts.queued += 1;
-        else if (isActiveOracleJob(job) && !getStaleOracleJobReason(job)) counts.active += 1;
-        return counts;
-      },
-      { active: 0, queued: 0 },
-    );
+    .filter((job): job is OraclePollerJob => Boolean(job && jobMatchesContext(job, snapshot.sessionFile, snapshot.cwd)));
 }
 
-async function primeStatusPids(snapshot: OraclePollerContextSnapshot): Promise<void> {
-  if (!snapshot.hasUI || !snapshot.sessionFile) return;
-  const pids = listOracleJobDirs()
-    .map(readJob)
-    .filter((job): job is OraclePollerJob => Boolean(job && jobMatchesContext(job, snapshot.sessionFile, snapshot.cwd) && isActiveOracleJob(job)))
-    .map((job) => job.workerPid);
-  await primeProcessStartedAt(pids);
+function countSessionJobs(jobs: OraclePollerJob[]): { active: number; queued: number } {
+  return jobs.reduce(
+    (counts, job) => {
+      if (job.status === "queued") counts.queued += 1;
+      else if (isActiveOracleJob(job) && !getStaleOracleJobReason(job)) counts.active += 1;
+      return counts;
+    },
+    { active: 0, queued: 0 },
+  );
 }
 
-function refreshOracleStatusSnapshot(snapshot: OraclePollerContextSnapshot): void {
+/** Primes this session's running workers and returns its jobs as they stand afterwards; with no running job one scan serves both. */
+async function primeStatusPids(snapshot: OraclePollerContextSnapshot): Promise<OraclePollerJob[] | undefined> {
+  if (!snapshot.hasUI || !snapshot.sessionFile) return undefined;
+  const jobs = listSessionJobs(snapshot);
+  const workerPids = jobs.filter((job) => isActiveOracleJob(job)).map((job) => job.workerPid);
+  if (workerPids.length === 0) return jobs;
+  await primeProcessStartedAt(workerPids);
+  // A worker can finish while the process table is read; count what it wrote.
+  return listSessionJobs(snapshot);
+}
+
+function refreshOracleStatusSnapshot(snapshot: OraclePollerContextSnapshot, sessionJobs?: OraclePollerJob[]): void {
   if (!snapshot.hasUI) return;
   if (!snapshot.sessionFile) {
     snapshot.ui.setStatus("oracle", snapshot.ui.theme.fg("error", "oracle: unavailable"));
     return;
   }
-  const counts = getJobCountsForSession(snapshot.sessionFile, snapshot.cwd);
+  const counts = countSessionJobs(sessionJobs ?? listSessionJobs(snapshot));
   const readiness = readinessBySession.get(getPollerSessionKey(snapshot.sessionFile, snapshot.cwd))?.readiness ?? "loaded";
   const statusText = buildOracleStatusText(counts, readiness);
   if (counts.active > 0) {
@@ -225,7 +238,7 @@ export function setOracleReadiness(ctx: ExtensionContext, readiness: OracleReadi
   refreshOracleStatusSnapshot(snapshot);
 }
 
-function applyReadinessCheck(snapshot: OraclePollerContextSnapshot, sessionKey: string, result: OracleReadinessCheckResult): void {
+function applyReadinessCheck(snapshot: OraclePollerContextSnapshot, sessionKey: string, result: OracleReadinessCheckResult, sessionJobs?: OraclePollerJob[]): void {
   const previous = readinessBySession.get(sessionKey);
   readinessBySession.set(sessionKey, result);
   // The footer names the state; warn once per distinct cause so a lasting outage is not repeated every poll.
@@ -234,7 +247,7 @@ function applyReadinessCheck(snapshot: OraclePollerContextSnapshot, sessionKey: 
   if (warn && snapshot.hasUI && result.message && (previous?.readiness !== result.readiness || previous.message !== result.message)) {
     snapshot.ui.notify(result.message, "warning");
   }
-  refreshOracleStatusSnapshot(snapshot);
+  refreshOracleStatusSnapshot(snapshot, sessionJobs);
 }
 
 function requestWakeupTurn(pi: ExtensionAPI, jobs: OraclePollerJob[]): void {
@@ -289,9 +302,7 @@ async function scan(
     updatedAt: new Date().toISOString(),
   }).catch(() => undefined);
   if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;
-
-  const liveWakeupTargets = await resolveLiveWakeupTargets();
-  if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;
+  await releaseDeadWakeupTargetLeases();
 
   try {
     await withGlobalReconcileLock(
@@ -321,13 +332,18 @@ async function scan(
     .filter((job) => job.status === "complete" || job.status === "failed" || job.status === "cancelled");
 
   const now = Date.now();
-  const candidateJobIds = terminalJobs
-    .filter((job) => {
-      if (!jobCanNotifyContext(job, currentSessionFile, snapshot.cwd, liveWakeupTargets)) return false;
-      if (job.notifiedAt) return false;
-      if (shouldPruneTerminalJob(job, now)) return false;
-      return shouldRequestWakeup(job, now);
-    })
+  // One project identity decides the whole pass, so the empty target set below stands in only where no decision reads it.
+  const candidateProjectId = getProjectId(snapshot.cwd);
+  const pendingJobs = terminalJobs.filter((job) => !job.notifiedAt && !shouldPruneTerminalJob(job, now) && shouldRequestWakeup(job, now));
+  // Reading other sessions' process identities costs a process-table read; only a job this session does not own can fall back to it.
+  const needsLiveWakeupTargets = pendingJobs.some((job) => hasPersistedOriginSession(job) && job.projectId === candidateProjectId
+    && !jobMatchesContext(job, currentSessionFile, snapshot.cwd, candidateProjectId));
+  const liveWakeupTargets = needsLiveWakeupTargets ? await resolveLiveWakeupTargets() : new Set<string>();
+  if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;
+  // A project that changed identity during the lookup (a new AGENTS.md, say) is decided by the next poll, before any claim.
+  if (getProjectId(snapshot.cwd) !== candidateProjectId) return;
+  const candidateJobIds = pendingJobs
+    .filter((job) => jobCanNotifyContext(job, currentSessionFile, snapshot.cwd, liveWakeupTargets, candidateProjectId))
     .map((job) => job.id);
 
   const claimedJobIds = new Set<string>();
@@ -474,8 +490,8 @@ export function startPoller(pi: ExtensionAPI, ctx: ExtensionContext, intervalMs:
     } finally {
       try {
         if (isCurrentPollerActive()) {
-          await primeStatusPids(snapshot);
-          if (isCurrentPollerActive()) refreshOracleStatusSnapshot(snapshot);
+          const sessionJobs = await primeStatusPids(snapshot);
+          if (isCurrentPollerActive()) refreshOracleStatusSnapshot(snapshot, sessionJobs);
         }
       } finally {
         scansInFlight.delete(sessionKey);
@@ -489,8 +505,8 @@ export function startPoller(pi: ExtensionAPI, ctx: ExtensionContext, intervalMs:
     readinessChecksInFlight.add(sessionKey);
     try {
       const result = await checkReadiness();
-      await primeStatusPids(snapshot);
-      if (isCurrentPollerActive()) applyReadinessCheck(snapshot, sessionKey, result);
+      const sessionJobs = await primeStatusPids(snapshot);
+      if (isCurrentPollerActive()) applyReadinessCheck(snapshot, sessionKey, result, sessionJobs);
     } catch (error) {
       if (isCurrentPollerActive()) {
         console.error(`Oracle readiness check failed (${sessionKey}):`, error);
