@@ -13,7 +13,6 @@ export type OracleRunSummary = {
   ready?: boolean;
   error?: string;
 };
-export declare const ORACLE_RUN_OPERATIONS: readonly OracleRunOperation[];
 export declare const ORACLE_RUN_USAGE: string;
 export declare function parseOracleRunArgs(args: string): OracleRunInvocation;
 export declare function summarizeOracleRunResult(operation: OracleRunOperation, result: unknown): OracleRunSummary;

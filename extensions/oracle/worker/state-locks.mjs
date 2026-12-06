@@ -14,7 +14,6 @@ import {
   releaseStateLease,
   releaseStatePath,
   withStateLock,
-  writeStateLeaseMetadata,
 } from "../shared/state-coordination-helpers.mjs";
 
 export { ORACLE_METADATA_WRITE_GRACE_MS, ORACLE_TMP_STATE_DIR_GRACE_MS };
@@ -33,10 +32,6 @@ export async function withLock(stateDir, kind, key, metadata, fn, timeoutMs) {
 
 export async function createLease(stateDir, kind, key, metadata, timeoutMs) {
   return createStateLease(stateDir, kind, key, metadata, timeoutMs);
-}
-
-export async function writeLeaseMetadata(stateDir, kind, key, metadata) {
-  return writeStateLeaseMetadata(stateDir, kind, key, metadata);
 }
 
 export async function readLeaseMetadata(stateDir, kind, key) {

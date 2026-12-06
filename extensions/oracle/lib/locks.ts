@@ -86,10 +86,6 @@ export function isLockTimeoutError(error: unknown, kind?: string, key?: string):
   return kind && key ? error.message === expected : /^Timed out waiting for oracle .+ lock: .+$/i.test(error.message);
 }
 
-export async function withAuthLock<T>(metadata: unknown, fn: () => Promise<T>): Promise<T> {
-  return withLock("auth", "global", metadata, fn, { timeoutMs: 10 * 60 * 1000 });
-}
-
 export async function withGlobalReconcileLock<T>(
   metadata: unknown,
   fn: () => Promise<T>,

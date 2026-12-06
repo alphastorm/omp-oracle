@@ -1,7 +1,7 @@
-// Purpose: Provide pure auth-bootstrap classification helpers for ChatGPT browser state handling.
-// Responsibilities: Normalize login-probe payloads, classify ChatGPT auth page states, and derive account chooser candidate labels.
-// Scope: Pure worker/auth decision logic only; browser I/O, logging, and side effects stay in auth-bootstrap.mjs.
-// Usage: Imported by auth-bootstrap.mjs and sanity tests to exercise auth classification behavior without driving a browser.
+// Purpose: Provide pure ChatGPT sign-in helpers shared by the job worker and auth bootstrap.
+// Responsibilities: Build the in-page login probe, normalize its payloads, classify ChatGPT auth page states, and derive account chooser candidate labels.
+// Scope: Pure worker/auth decision logic only; browser I/O, logging, and side effects stay in run-job.mjs and auth-bootstrap.mjs.
+// Usage: Imported by run-job.mjs, auth-bootstrap.mjs, and sanity tests to exercise auth classification behavior without driving a browser.
 // Invariants/Assumptions: Inputs are already captured snapshots/probe results from the live browser session; outputs are deterministic and side-effect free.
 
 import { detectProviderSignals } from "./provider-page-signals.mjs";
@@ -33,6 +33,120 @@ export function normalizeLoginProbeResult(result) {
     name: typeof value.name === "string" ? value.name : undefined,
     responsePreview: typeof value.responsePreview === "string" ? value.responsePreview : undefined,
   };
+}
+
+/**
+ * The in-page `/backend-api/me` login probe that the job worker and auth bootstrap evaluate inside their async JSON script.
+ * Auth bootstrap also reads the account name and a response preview, for account selection and its diagnostics.
+ * @param {number} timeoutMs
+ * @param {{ includeAccount?: boolean }} [options]
+ * @returns {string}
+ */
+export function chatGptLoginProbeBody(timeoutMs, { includeAccount = false } = {}) {
+  const accountState = includeAccount ? `
+    let resultName = '';
+    let responsePreview = '';` : "";
+  const accountCapture = includeAccount ? `
+              const name = typeof data.name === 'string' ? data.name.trim() : '';
+              if (name) resultName = name;
+              try {
+                responsePreview = JSON.stringify(data).slice(0, 2000);
+              } catch (_error) {
+                responsePreview = '[unserializable]';
+              }` : "";
+  const accountResult = includeAccount ? `
+      name: resultName,
+      responsePreview,` : "";
+  return `
+    const pageUrl = typeof location === 'object' && location?.href ? location.href : null;
+    const onAuthPage =
+      typeof location === 'object' &&
+      ((typeof location.hostname === 'string' && /^auth\.openai\.com$/i.test(location.hostname)) ||
+        (typeof location.pathname === 'string' && /^\\/(auth|login|signin|log-in)/i.test(location.pathname)));
+
+    const hasLoginCta = () => {
+      const candidates = Array.from(
+        document.querySelectorAll(
+          [
+            'a[href*="/auth/login"]',
+            'a[href*="/auth/signin"]',
+            'button[type="submit"]',
+            'button[data-testid*="login"]',
+            'button[data-testid*="log-in"]',
+            'button[data-testid*="sign-in"]',
+            'button[data-testid*="signin"]',
+            'button',
+            'a',
+          ].join(','),
+        ),
+      );
+      const textMatches = (text) => {
+        if (!text) return false;
+        const normalized = text.toLowerCase().trim();
+        return ['log in', 'login', 'sign in', 'signin', 'continue with'].some((needle) => normalized.startsWith(needle));
+      };
+      for (const node of candidates) {
+        if (!(node instanceof HTMLElement)) continue;
+        const label =
+          node.textContent?.trim() ||
+          node.getAttribute('aria-label') ||
+          node.getAttribute('title') ||
+          '';
+        if (textMatches(label)) return true;
+      }
+      return false;
+    };
+
+    let status = 0;
+    let error = null;
+    let bodyKeys = [];
+    let bodyHasId = false;
+    let bodyHasEmail = false;
+    let bodyIsAnonymous = false;${accountState}
+    try {
+      if (typeof fetch === 'function') {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), ${timeoutMs});
+        try {
+          const response = await fetch('/backend-api/me', {
+            cache: 'no-store',
+            credentials: 'include',
+            signal: controller.signal,
+          });
+          status = response.status || 0;
+          const contentType = response.headers.get('content-type') || '';
+          if (contentType.includes('application/json')) {
+            const data = await response.clone().json().catch(() => null);
+            if (data && typeof data === 'object' && !Array.isArray(data)) {
+              bodyKeys = Object.keys(data).slice(0, 12);
+              bodyHasId = typeof data.id === 'string' && data.id.length > 0;
+              bodyIsAnonymous = typeof data.id === 'string' && data.id.startsWith('ua-');
+              bodyHasEmail = typeof data.email === 'string' && data.email.includes('@');${accountCapture}
+            }
+          }
+        } finally {
+          clearTimeout(timeout);
+        }
+      }
+    } catch (err) {
+      error = err ? String(err) : 'unknown';
+    }
+
+    const domLoginCta = hasLoginCta();
+    const loginSignals = domLoginCta || onAuthPage;
+    return {
+      ok: !loginSignals && (status === 0 || status === 200),
+      status,
+      pageUrl,
+      domLoginCta,
+      onAuthPage,
+      error,
+      bodyKeys,
+      bodyHasId,
+      bodyHasEmail,
+      bodyIsAnonymous,${accountResult}
+    };
+  `;
 }
 
 /**
