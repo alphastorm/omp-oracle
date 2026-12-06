@@ -172,38 +172,38 @@ function canDeliverWakeup(snapshot: OraclePollerContextSnapshot, lifecycle: Orac
   }
 }
 
-function getJobCountsForSession(sessionFile: string | undefined, cwd: string): { active: number; queued: number } {
-  if (!sessionFile) return { active: 0, queued: 0 };
+function listSessionJobs(snapshot: OraclePollerContextSnapshot): OraclePollerJob[] {
   return listOracleJobDirs()
     .map((jobDir) => readJob(jobDir))
-    .filter((job): job is NonNullable<typeof job> => Boolean(job))
-    .filter((job) => jobMatchesContext(job, sessionFile, cwd))
-    .reduce(
-      (counts, job) => {
-        if (job.status === "queued") counts.queued += 1;
-        else if (isActiveOracleJob(job) && !getStaleOracleJobReason(job)) counts.active += 1;
-        return counts;
-      },
-      { active: 0, queued: 0 },
-    );
+    .filter((job): job is OraclePollerJob => Boolean(job && jobMatchesContext(job, snapshot.sessionFile, snapshot.cwd)));
 }
 
-async function primeStatusPids(snapshot: OraclePollerContextSnapshot): Promise<void> {
-  if (!snapshot.hasUI || !snapshot.sessionFile) return;
-  const pids = listOracleJobDirs()
-    .map(readJob)
-    .filter((job): job is OraclePollerJob => Boolean(job && jobMatchesContext(job, snapshot.sessionFile, snapshot.cwd) && isActiveOracleJob(job)))
-    .map((job) => job.workerPid);
-  await primeProcessStartedAt(pids);
+function countSessionJobs(jobs: OraclePollerJob[]): { active: number; queued: number } {
+  return jobs.reduce(
+    (counts, job) => {
+      if (job.status === "queued") counts.queued += 1;
+      else if (isActiveOracleJob(job) && !getStaleOracleJobReason(job)) counts.active += 1;
+      return counts;
+    },
+    { active: 0, queued: 0 },
+  );
 }
 
-function refreshOracleStatusSnapshot(snapshot: OraclePollerContextSnapshot): void {
+/** Primes this session's active worker identities and returns its jobs, so one scan also serves the footer refresh after it. */
+async function primeStatusPids(snapshot: OraclePollerContextSnapshot): Promise<OraclePollerJob[] | undefined> {
+  if (!snapshot.hasUI || !snapshot.sessionFile) return undefined;
+  const jobs = listSessionJobs(snapshot);
+  await primeProcessStartedAt(jobs.filter((job) => isActiveOracleJob(job)).map((job) => job.workerPid));
+  return jobs;
+}
+
+function refreshOracleStatusSnapshot(snapshot: OraclePollerContextSnapshot, sessionJobs?: OraclePollerJob[]): void {
   if (!snapshot.hasUI) return;
   if (!snapshot.sessionFile) {
     snapshot.ui.setStatus("oracle", snapshot.ui.theme.fg("error", "oracle: unavailable"));
     return;
   }
-  const counts = getJobCountsForSession(snapshot.sessionFile, snapshot.cwd);
+  const counts = countSessionJobs(sessionJobs ?? listSessionJobs(snapshot));
   const readiness = readinessBySession.get(getPollerSessionKey(snapshot.sessionFile, snapshot.cwd))?.readiness ?? "loaded";
   const statusText = buildOracleStatusText(counts, readiness);
   if (counts.active > 0) {
@@ -225,7 +225,7 @@ export function setOracleReadiness(ctx: ExtensionContext, readiness: OracleReadi
   refreshOracleStatusSnapshot(snapshot);
 }
 
-function applyReadinessCheck(snapshot: OraclePollerContextSnapshot, sessionKey: string, result: OracleReadinessCheckResult): void {
+function applyReadinessCheck(snapshot: OraclePollerContextSnapshot, sessionKey: string, result: OracleReadinessCheckResult, sessionJobs?: OraclePollerJob[]): void {
   const previous = readinessBySession.get(sessionKey);
   readinessBySession.set(sessionKey, result);
   // The footer names the state; warn once per distinct cause so a lasting outage is not repeated every poll.
@@ -234,7 +234,7 @@ function applyReadinessCheck(snapshot: OraclePollerContextSnapshot, sessionKey: 
   if (warn && snapshot.hasUI && result.message && (previous?.readiness !== result.readiness || previous.message !== result.message)) {
     snapshot.ui.notify(result.message, "warning");
   }
-  refreshOracleStatusSnapshot(snapshot);
+  refreshOracleStatusSnapshot(snapshot, sessionJobs);
 }
 
 function requestWakeupTurn(pi: ExtensionAPI, jobs: OraclePollerJob[]): void {
@@ -290,9 +290,6 @@ async function scan(
   }).catch(() => undefined);
   if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;
 
-  const liveWakeupTargets = await resolveLiveWakeupTargets();
-  if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;
-
   try {
     await withGlobalReconcileLock(
       { processPid: process.pid, cwd: snapshot.cwd, sessionFile: currentSessionFile, source: "poller" },
@@ -315,19 +312,18 @@ async function scan(
 
   if (!canDeliverWakeup(snapshot, lifecycle)) return;
 
-  const terminalJobs = listOracleJobDirs()
+  const now = Date.now();
+  const pendingJobs = listOracleJobDirs()
     .map((jobDir) => readJob(jobDir))
     .filter((job): job is NonNullable<typeof job> => Boolean(job))
-    .filter((job) => job.status === "complete" || job.status === "failed" || job.status === "cancelled");
-
-  const now = Date.now();
-  const candidateJobIds = terminalJobs
-    .filter((job) => {
-      if (!jobCanNotifyContext(job, currentSessionFile, snapshot.cwd, liveWakeupTargets)) return false;
-      if (job.notifiedAt) return false;
-      if (shouldPruneTerminalJob(job, now)) return false;
-      return shouldRequestWakeup(job, now);
-    })
+    .filter((job) => (job.status === "complete" || job.status === "failed" || job.status === "cancelled")
+      && !job.notifiedAt && !shouldPruneTerminalJob(job, now) && shouldRequestWakeup(job, now));
+  // Other sessions' liveness costs a process-table read, so it is read only when a job this session does not own could fall back to it.
+  const needsLiveWakeupTargets = pendingJobs.some((job) => hasPersistedOriginSession(job) && job.projectId === projectId && !jobMatchesContext(job, currentSessionFile, snapshot.cwd));
+  const liveWakeupTargets = needsLiveWakeupTargets ? await resolveLiveWakeupTargets() : new Set<string>();
+  if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;
+  const candidateJobIds = pendingJobs
+    .filter((job) => jobCanNotifyContext(job, currentSessionFile, snapshot.cwd, liveWakeupTargets))
     .map((job) => job.id);
 
   const claimedJobIds = new Set<string>();
@@ -474,8 +470,8 @@ export function startPoller(pi: ExtensionAPI, ctx: ExtensionContext, intervalMs:
     } finally {
       try {
         if (isCurrentPollerActive()) {
-          await primeStatusPids(snapshot);
-          if (isCurrentPollerActive()) refreshOracleStatusSnapshot(snapshot);
+          const sessionJobs = await primeStatusPids(snapshot);
+          if (isCurrentPollerActive()) refreshOracleStatusSnapshot(snapshot, sessionJobs);
         }
       } finally {
         scansInFlight.delete(sessionKey);
@@ -489,8 +485,8 @@ export function startPoller(pi: ExtensionAPI, ctx: ExtensionContext, intervalMs:
     readinessChecksInFlight.add(sessionKey);
     try {
       const result = await checkReadiness();
-      await primeStatusPids(snapshot);
-      if (isCurrentPollerActive()) applyReadinessCheck(snapshot, sessionKey, result);
+      const sessionJobs = await primeStatusPids(snapshot);
+      if (isCurrentPollerActive()) applyReadinessCheck(snapshot, sessionKey, result, sessionJobs);
     } catch (error) {
       if (isCurrentPollerActive()) {
         console.error(`Oracle readiness check failed (${sessionKey}):`, error);

@@ -4,6 +4,12 @@ Versions from `0.1.0` are `omp-oracle` releases; the numbering restarts for the 
 identity and does not continue upstream `pi-oracle`'s `0.7.x` line. The inherited upstream
 history is kept below the divider.
 
+## Unreleased
+
+### Changed
+
+- an idle session's background poll no longer reads the process table every 5 seconds: it checks whether other sessions are alive only when a finished job from another session of the project awaits a wake-up, and refreshes the footer from one job scan instead of two
+
 ## 0.4.17 - 2026-12-03
 
 ### Added
