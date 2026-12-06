@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-test("idle polls read no process table until another session's finished job needs its wake-up target", { skip: process.platform === "win32", timeout: 15_000 }, async (t) => {
+test("idle polls release dead sessions' targets and read no process table until another session's finished job needs one", { skip: process.platform === "win32", timeout: 15_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "oracle-poller-idle-"));
   await mkdir(join(root, "jobs"), { mode: 0o700 });
   Object.assign(process.env, { PI_ORACLE_JOBS_DIR: join(root, "jobs"), PI_ORACLE_STATE_DIR: join(root, "state"),
@@ -22,7 +22,7 @@ test("idle polls read no process table until another session's finished job need
   // These modules capture env and built-in bindings at load time, so static imports cannot isolate this test.
   const poller = await import("../extensions/oracle/lib/poller.ts");
   const jobs = await import("../extensions/oracle/lib/jobs.ts");
-  const { writeLeaseMetadata } = await import("../extensions/oracle/lib/locks.ts");
+  const { listLeaseMetadata, writeLeaseMetadata } = await import("../extensions/oracle/lib/locks.ts");
   const { DEFAULT_CONFIG } = await import("../extensions/oracle/lib/config.ts");
   const { getProjectId } = await import("../extensions/oracle/lib/runtime.ts");
   const { createPiHarness, createPollerCtx, createPersistedSessionManager, createTerminalJob } = await import("./oracle-sanity-support.ts");
@@ -48,11 +48,18 @@ test("idle polls read no process table until another session's finished job need
   await writeLeaseMetadata("wakeup-target", "other-live-session", { leaseKey: "other-live-session", projectId, sessionId: otherSessionFile,
     processPid: other.pid, processStartedAt: otherStartedAt, updatedAt: new Date().toISOString() });
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
+  // A session that died without releasing its target, recorded without a start time, is released by the next idle poll.
+  const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
+  await once(gone, "exit");
+  await writeLeaseMetadata("wakeup-target", "dead-session", { leaseKey: "dead-session", projectId, sessionId: join(root, "dead.jsonl"),
+    processPid: gone.pid, updatedAt: new Date().toISOString() });
   const now = Date.now;
   t.mock.method(Date, "now", () => now() + 2_050);
   tableReads.length = 0;
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
   assert.deepEqual([...tableReads], [], "a poll with nothing to deliver must not read other sessions' process identities");
+  assert.deepEqual(listLeaseMetadata<{ leaseKey: string }>("wakeup-target").map((lease) => lease.leaseKey).filter((key) => key.endsWith("-session")).sort(),
+    ["other-live-session"], "the idle poll keeps the live session's target and releases the dead one");
 
   // A finished job of that live session needs its target: the poll reads it and leaves the job to its own session.
   const id = await createTerminalJob(DEFAULT_CONFIG, root, otherSessionFile);

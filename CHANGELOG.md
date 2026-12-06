@@ -8,7 +8,7 @@ history is kept below the divider.
 
 ### Changed
 
-- an idle session's background poll no longer reads the process table every 5 seconds: it checks whether other sessions are alive only when a finished job from another session of the project awaits a wake-up, and refreshes the footer from one job scan instead of two
+- an idle session's background poll no longer reads the process table every 5 seconds: other sessions' process identities are read only when a wake-up delivery is being decided, and the footer refreshes from one job scan while the session has no running job
 
 ## 0.4.17 - 2026-12-03
 
