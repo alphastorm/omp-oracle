@@ -85,8 +85,8 @@ import {
   waitForStationaryControl,
 } from "./chatgpt-ui-helpers.mjs";
 import { chatGptGenerationActive, chatGptStreamingVisible, composerFileEntryCount, conversationIdFromUrl, isConversationPathUrl, nextMissingTurnReloadState, nextMissingTurnState, nextStableValueState, nextStaleStopState, providerSendAccepted, resolveStableConversationUrlCandidate, stripUrlQueryAndHash } from "./chatgpt-flow-helpers.mjs";
-import { normalizeLoginProbeResult } from "./auth-flow-helpers.mjs";
-import { classifyChatGptJobPage, classifyGrokPage, detectProviderSignals, detectCompletionFailure, providerPageSignalsExpression, visibleBlockerInSnapshot, formatProviderTransientErrorMessage, providerTransientErrorMessage, throwIfProviderTransientError } from "./provider-page-signals.mjs";
+import { chatGptLoginProbeBody, normalizeLoginProbeResult } from "./auth-flow-helpers.mjs";
+import { classifyChatGptJobPage, classifyGrokPage, detectProviderSignals, detectCompletionFailure, providerPageSignalsExpression, visibleBlockerInSnapshot, formatProviderTransientErrorMessage, throwIfProviderTransientError } from "./provider-page-signals.mjs";
 import { assertNotKnownBrowserUserDataPath, assertSafeBrowserLaunchArg, scrubSweetCookieSafeStoragePasswordEnv, sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
 import { createLease, listLeaseMetadata, readLeaseMetadata, releaseLease, withLock } from "./state-locks.mjs";
 
@@ -249,12 +249,6 @@ async function mutateAnyJob(targetJobId, mutator) {
 
 async function writeJobUnlocked(job) {
   await secureWriteText(jobPath, `${JSON.stringify(job, null, 2)}\n`);
-}
-
-async function writeJob(job) {
-  await withLock(ORACLE_STATE_DIR, "job", jobId, { processPid: process.pid, action: "writeJob" }, async () => {
-    await writeJobUnlocked(job);
-  });
 }
 
 async function mutateJob(mutator) {
@@ -809,7 +803,7 @@ async function evalPage(job, script, options = {}) {
 }
 
 async function loginProbe(job) {
-  return normalizeLoginProbeResult(await evalPage(job, buildLoginProbeScript(5_000)));
+  return normalizeLoginProbeResult(await evalPage(job, toAsyncJsonScript(chatGptLoginProbeBody(5_000))));
 }
 
 async function currentUrl(job) {
@@ -869,99 +863,6 @@ async function pageText(job) {
 
 function toAsyncJsonScript(expression) {
   return `(async () => JSON.stringify(await (async () => { ${expression} })(), null, 2))()`;
-}
-
-function buildLoginProbeScript(timeoutMs) {
-  return toAsyncJsonScript(`
-    const pageUrl = typeof location === 'object' && location?.href ? location.href : null;
-    const onAuthPage =
-      typeof location === 'object' &&
-      ((typeof location.hostname === 'string' && /^auth\.openai\.com$/i.test(location.hostname)) ||
-        (typeof location.pathname === 'string' && /^\\/(auth|login|signin|log-in)/i.test(location.pathname)));
-
-    const hasLoginCta = () => {
-      const candidates = Array.from(
-        document.querySelectorAll(
-          [
-            'a[href*="/auth/login"]',
-            'a[href*="/auth/signin"]',
-            'button[type="submit"]',
-            'button[data-testid*="login"]',
-            'button[data-testid*="log-in"]',
-            'button[data-testid*="sign-in"]',
-            'button[data-testid*="signin"]',
-            'button',
-            'a',
-          ].join(','),
-        ),
-      );
-      const textMatches = (text) => {
-        if (!text) return false;
-        const normalized = text.toLowerCase().trim();
-        return ['log in', 'login', 'sign in', 'signin', 'continue with'].some((needle) => normalized.startsWith(needle));
-      };
-      for (const node of candidates) {
-        if (!(node instanceof HTMLElement)) continue;
-        const label =
-          node.textContent?.trim() ||
-          node.getAttribute('aria-label') ||
-          node.getAttribute('title') ||
-          '';
-        if (textMatches(label)) return true;
-      }
-      return false;
-    };
-
-    let status = 0;
-    let error = null;
-    let bodyKeys = [];
-    let bodyHasId = false;
-    let bodyHasEmail = false;
-    let bodyIsAnonymous = false;
-    try {
-      if (typeof fetch === 'function') {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), ${timeoutMs});
-        try {
-          const response = await fetch('/backend-api/me', {
-            cache: 'no-store',
-            credentials: 'include',
-            signal: controller.signal,
-          });
-          status = response.status || 0;
-          const contentType = response.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            const data = await response.clone().json().catch(() => null);
-            if (data && typeof data === 'object' && !Array.isArray(data)) {
-              bodyKeys = Object.keys(data).slice(0, 12);
-              bodyHasId = typeof data.id === 'string' && data.id.length > 0;
-              bodyIsAnonymous = typeof data.id === 'string' && data.id.startsWith('ua-');
-              bodyHasEmail = typeof data.email === 'string' && data.email.includes('@');
-            }
-          }
-        } finally {
-          clearTimeout(timeout);
-        }
-      }
-    } catch (err) {
-      error = err ? String(err) : 'unknown';
-    }
-
-    const domLoginCta = hasLoginCta();
-    const loginSignals = domLoginCta || onAuthPage;
-    return {
-      ok: !loginSignals && (status === 0 || status === 200),
-      status,
-      pageUrl,
-      domLoginCta,
-      onAuthPage,
-      error,
-      bodyKeys,
-      bodyHasId,
-      bodyHasEmail,
-      bodyIsAnonymous,
-    };
-  `);
 }
 
 function findEntry(snapshot, predicate) {

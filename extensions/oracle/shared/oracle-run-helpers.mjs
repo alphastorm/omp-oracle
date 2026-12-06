@@ -4,7 +4,6 @@
 // Invariants/Assumptions: Paths are absolute; a preflight takes no dispatch marker; anything that is not a result object is an error.
 import { isAbsolute } from "node:path";
 
-export const ORACLE_RUN_OPERATIONS = Object.freeze(["preflight", "submit", "read"]);
 export const ORACLE_RUN_USAGE =
   "Usage: /oracle-run <preflight|submit|read> <request.json> <result.json> [<marker.json>] (absolute paths; existing result or marker files are never overwritten)";
 

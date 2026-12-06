@@ -1,13 +1,14 @@
 // Purpose: Run the oracle sanity suite in an isolated temporary oracle state/jobs sandbox.
-// Responsibilities: Spawn the TypeScript sanity entrypoint with unique temp directories and clean them up after exit.
+// Responsibilities: Spawn the TypeScript sanity entrypoint with unique state, jobs, and temporary directories and clean them up after exit.
 // Scope: Test runner wrapper only; actual sanity coverage lives in scripts/oracle-sanity.ts and extracted sanity suites.
 // Usage: Invoked by pnpm run sanity:oracle as the stable local entrypoint for the oracle regression harness.
-// Invariants/Assumptions: Each run gets fresh temp state/jobs directories, and cleanup should happen on both normal exit and runner errors.
+// Invariants/Assumptions: Each run gets fresh state, jobs, and temporary directories, and cleanup should happen on both normal exit and runner errors.
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const require = createRequire(import.meta.url);
@@ -75,6 +76,8 @@ try {
 mkdirSync(fakeBinDir, { recursive: true, mode: 0o700 });
 writeFileSync(agentBrowserPath, process.platform === "win32" ? "@if \"%~1\"==\"--version\" echo agent-browser 0.45.0\r\n@exit /b 0\r\n" : "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'agent-browser 0.45.0'; fi\nexit 0\n", { mode: 0o700 });
 if (process.platform !== "win32") chmodSync(agentBrowserPath, 0o700);
+// The suite, its child workers, and the tools they spawn create temporary files through os.tmpdir(), so they land here and leave with the run.
+const tempRoot = mkdtempSync(join(tmpdir(), "oracle-sanity-tmp-"));
 
 const child = spawn(process.execPath, [tsxCli, "scripts/oracle-sanity.ts"], {
   stdio: "inherit",
@@ -84,6 +87,9 @@ const child = spawn(process.execPath, [tsxCli, "scripts/oracle-sanity.ts"], {
     PI_ORACLE_STATE_DIR: stateDir,
     PI_ORACLE_JOBS_DIR: jobsDir,
     AGENT_BROWSER_PATH: agentBrowserPath,
+    TMPDIR: tempRoot,
+    TEMP: tempRoot,
+    TMP: tempRoot,
   },
 });
 
@@ -92,6 +98,7 @@ async function cleanup() {
     removeDirRobust(stateDir).catch(() => undefined),
     removeDirRobust(jobsDir).catch(() => undefined),
     removeDirRobust(fakeBinDir).catch(() => undefined),
+    removeDirRobust(tempRoot).catch(() => undefined),
   ]);
 }
 

@@ -28,13 +28,6 @@ export function createLease(
   timeoutMs?: number,
 ): Promise<string>;
 
-export function writeLeaseMetadata(
-  stateDir: string,
-  kind: string,
-  key: string,
-  metadata: unknown,
-): Promise<string>;
-
 export function readLeaseMetadata<T = unknown>(
   stateDir: string,
   kind: string,

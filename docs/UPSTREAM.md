@@ -35,7 +35,7 @@ Per-release changes are recorded in [Changelog](../CHANGELOG.md).
 
 ## Tracking upstream
 
-A fresh clone has no remote for [`fitchmultz/pi-oracle`](https://github.com/fitchmultz/pi-oracle); add one before you sync.
+A fresh clone has no remote for [`fitchmultz/pi-oracle`](https://github.com/fitchmultz/pi-oracle); add one without its tags before you sync: `git remote add --no-tags upstream https://github.com/fitchmultz/pi-oracle.git`. Upstream's `v*` tag names collide with the fork's release tags (see the release tags rule below), and a fetched `v0.5.0` would block the fork's own.
 
 1. Merge upstream `main` with an explicit merge commit, never a rebase. Port the runtime and test changes the fork shares, and keep what the fork owns ([What the fork changes](#what-the-fork-changes)).
 2. Record the sync at the top of [Sync record](#sync-record): the merge date, the upstream commit with its date and `pi-oracle` version, what was adopted, and what was reviewed and not adopted, with the reason.

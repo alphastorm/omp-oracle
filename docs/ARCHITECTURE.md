@@ -65,7 +65,7 @@ Detached workers and browser helpers under `extensions/oracle/worker/`:
 - `chatgpt-ui-helpers.mjs`: ChatGPT selectors, model-picker and Power-slider state parsers, Deep Research widget text parser, and `observedSelection` merging.
 - `chatgpt-flow-helpers.mjs`: composer attachment counting, `providerSendAccepted`, URL stability tracking, `nextStaleStopState`, and `nextMissingTurnState`.
 - `provider-page-signals.mjs`: snapshot and DOM signal filtering, challenge/outage/upload/response-failure matching, and the ChatGPT and Grok job page-state classifiers.
-- `auth-flow-helpers.mjs`: `/backend-api/me` login-probe normalization, `classifyChatAuthPage`, and account-chooser candidate labels.
+- `auth-flow-helpers.mjs`: the in-page `/backend-api/me` login probe that the job worker and `/oracle-auth` share (`chatGptLoginProbeBody`), its normalization, `classifyChatAuthPage`, and account-chooser candidate labels.
 - `auth-cookie-policy.mjs`: allowlist and drop rules for imported ChatGPT and Grok authentication cookies.
 - `chromium-cookie-source.mjs`: macOS SQLite `Cookies` snapshot and Keychain AES-CBC decryption (`auth.chromiumKeychain` paired with `auth.chromeCookiePath`).
 - `artifact-heuristics.mjs`: accessibility-snapshot entry parser (`ref`, kind, label, value, disabled).

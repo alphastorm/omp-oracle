@@ -142,7 +142,6 @@ import {
     acquireConversationLease,
     acquireRuntimeLease,
     assertOracleSubmitPrerequisites,
-    cloneSeedProfileToRuntime,
     getProjectId,
     releaseConversationLease,
     releaseRuntimeLease,
@@ -579,57 +578,6 @@ async function testCleanupWarningsWithoutLiveWorkerDoNotBlockAdmission(config: O
   await releaseRuntimeLease(replacementRuntime.runtimeId);
   await releaseRuntimeLease(blockingOwner.runtimeId);
   await cleanupJob(ownerId);
-}
-
-async function testRuntimeProfileCloneTimeoutKillsHungCp(config: OracleConfig): Promise<void> {
-  if (process.platform !== "darwin") return;
-  const fixtureDir = await mkdtemp(join(tmpdir(), "oracle-clone-timeout-"));
-  const binDir = await mkdtemp(join(tmpdir(), "oracle-clone-bin-"));
-  const seedDir = join(fixtureDir, "seed");
-  const runtimeProfileDir = join(fixtureDir, "runtime", "profile");
-  const cpPidPath = join(binDir, "cp.pid");
-  const originalPath = process.env.PATH ?? "";
-  const originalCpPath = process.env.PI_ORACLE_CP_PATH;
-  const cloneConfig: OracleConfig = {
-    ...config,
-    browser: {
-      ...config.browser,
-      authSeedProfileDir: seedDir,
-      runtimeProfilesDir: join(fixtureDir, "runtime"),
-      cloneStrategy: "apfs-clone",
-    },
-  };
-
-  try {
-    await mkdir(seedDir, { recursive: true, mode: 0o700 });
-    await writeFile(join(seedDir, "Preferences"), "{}\n", { mode: 0o600 });
-    await writeFile(join(seedDir, ".oracle-seed-generation"), `${new Date().toISOString()}\n`, { mode: 0o600 });
-    await writeExecutableScript(
-      join(binDir, "cp"),
-      `#!/bin/sh
-printf '%s\\n' "$$" > ${shellQuote(cpPidPath)}
-trap 'exit 0' TERM INT
-while :; do sleep 1; done
-`,
-    );
-    process.env.PATH = `${binDir}${delimiter}${originalPath}`;
-
-    await assertRejects(
-      () => cloneSeedProfileToRuntime(cloneConfig, runtimeProfileDir, { cpTimeoutMs: 5_000 }),
-      "runtime profile cloning should time out when cp hangs",
-      "timed out",
-    );
-
-    const cpPid = Number.parseInt((await readFile(cpPidPath, "utf8")).trim(), 10);
-    assert(Number.isFinite(cpPid), "clone timeout test should record a cp pid");
-    assert(await waitForPidExit(cpPid), "runtime profile cloning timeout should terminate the hung cp process");
-  } finally {
-    process.env.PATH = originalPath;
-    if (originalCpPath === undefined) delete process.env.PI_ORACLE_CP_PATH;
-    else process.env.PI_ORACLE_CP_PATH = originalCpPath;
-    await rm(fixtureDir, { recursive: true, force: true });
-    await rm(binDir, { recursive: true, force: true });
-  }
 }
 
 async function testAuthBootstrapAgentBrowserTimeoutFailsFast(config: OracleConfig): Promise<void> {
@@ -6228,7 +6176,6 @@ async function runPlatformSanity(): Promise<void> {
   await testCleanupPendingReconcileSparesFreshRecollectionWorker(config);
   await testCleanupPendingBlocksAdmission(config);
   await testCleanupWarningsWithoutLiveWorkerDoNotBlockAdmission(config);
-  await testRuntimeProfileCloneTimeoutKillsHungCp(config);
   await testAuthBootstrapAgentBrowserTimeoutFailsFast(config);
   await testAuthBootstrapReportsEffectiveConfigPaths(config);
   await testAuthBootstrapRelaunchesOverOpenAuthBrowser(config);
@@ -6283,7 +6230,6 @@ async function main() {
   await testCleanupPendingReconcileSparesFreshRecollectionWorker(config);
   await testCleanupPendingBlocksAdmission(config);
   await testCleanupWarningsWithoutLiveWorkerDoNotBlockAdmission(config);
-  await testRuntimeProfileCloneTimeoutKillsHungCp(config);
   await testAuthBootstrapAgentBrowserTimeoutFailsFast(config);
   await testAuthBootstrapReportsEffectiveConfigPaths(config);
   await testAuthBootstrapRelaunchesOverOpenAuthBrowser(config);

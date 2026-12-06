@@ -5,25 +5,23 @@
 // Invariants/Assumptions: Lease metadata is the admission source of truth, tracked worker identity checks defend against PID reuse, and runtime cleanup always attempts lease release.
 import { randomUUID } from "node:crypto";
 import { constants as fsConstants, existsSync, realpathSync, readFileSync } from "node:fs";
-import { access, cp as copyDirectory, mkdir, readFile, rm, stat } from "node:fs/promises";
+import { access, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { assertNotKnownBrowserUserDataPath, sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
 import { jobBlocksAdmission } from "../shared/job-coordination-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
-import { closeAgentBrowserSession, isTrackedProcessAlive, resolveAgentBrowserBinary, runCommand } from "../shared/process-helpers.mjs";
+import { closeAgentBrowserSession, isTrackedProcessAlive, resolveAgentBrowserBinary } from "../shared/process-helpers.mjs";
 import { assertRelayReady, closeRelayTab } from "../shared/relay-browser-helpers.mjs";
 import { assertManagedBrowserAvailable, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import type { OracleConfig, OracleProvider } from "./config.js";
 import { getOracleJobsDir, getOracleStateDir } from "../shared/state-path-helpers.mjs";
 import { resolveOracleProviderArchivePlan } from "./provider-capabilities.js";
-import { createLease, listLeaseMetadata, readLeaseMetadata, releaseLease, withAuthLock } from "./locks.js";
+import { createLease, listLeaseMetadata, readLeaseMetadata, releaseLease } from "./locks.js";
 
 const SEED_GENERATION_FILE = ".oracle-seed-generation";
 const AGENT_BROWSER_BIN = resolveAgentBrowserBinary();
-const PROFILE_CLONE_TIMEOUT_MS = 120_000;
-const ORACLE_SUBPROCESS_KILL_GRACE_MS = 2_000;
 
 const WORKSPACE_ROOT_MARKERS = [
   join(CONFIG_DIR_NAME, "extensions", "oracle.json"),
@@ -168,10 +166,6 @@ export function allocateRuntime(config: OracleConfig): { runtimeId: string; runt
     runtimeSessionName: `${config.browser.sessionPrefix}-${runtimeId}`,
     runtimeProfileDir: join(config.browser.runtimeProfilesDir, runtimeId),
   };
-}
-
-export function authSessionName(config: OracleConfig): string {
-  return `${config.browser.sessionPrefix}-auth`;
 }
 
 function missingAuthSeedProfileMessage(seedDir: string): string {
@@ -504,51 +498,6 @@ export async function acquireConversationLease(metadata: OracleConversationLease
 export async function releaseConversationLease(conversationId: string | undefined): Promise<void> {
   if (!conversationId) return;
   await releaseLease("conversation", conversationId);
-}
-
-function profileCloneArgs(config: OracleConfig, sourceDir: string, destinationDir: string): string[] {
-  if (config.browser.cloneStrategy === "apfs-clone" && process.platform === "darwin") {
-    return ["-cR", sourceDir, destinationDir];
-  }
-  return ["-R", sourceDir, destinationDir];
-}
-
-async function spawnCp(args: string[], options?: { timeoutMs?: number }): Promise<void> {
-  const result = await runCommand(cpCommand(), args, { stdio: ["ignore", "ignore", "pipe"], timeoutMs: options?.timeoutMs, killGraceMs: ORACLE_SUBPROCESS_KILL_GRACE_MS, allowFailure: true });
-  if (result.timedOut) throw new Error(result.stderr || `cp timed out after ${options?.timeoutMs}ms`);
-  if (result.code !== 0) throw new Error(result.stderr || `cp exited with code ${result.code}`);
-}
-
-async function removeChromiumProcessSingletonArtifacts(profileDir: string): Promise<void> {
-  await Promise.all([
-    rm(join(profileDir, "SingletonLock"), { force: true }),
-    rm(join(profileDir, "SingletonSocket"), { force: true }),
-    rm(join(profileDir, "SingletonCookie"), { force: true }),
-    rm(join(profileDir, "DevToolsActivePort"), { force: true }),
-  ]);
-}
-
-export async function cloneSeedProfileToRuntime(
-  config: OracleConfig,
-  runtimeProfileDir: string,
-  options?: { cpTimeoutMs?: number },
-): Promise<string | undefined> {
-  const seedDir = config.browser.authSeedProfileDir;
-  await assertOracleAuthSeedProfileReady(config);
-  assertSafeOracleProfilePath(runtimeProfileDir, "runtime profile", config);
-
-  await withAuthLock({ runtimeProfileDir, seedDir }, async () => {
-    await rm(runtimeProfileDir, { recursive: true, force: true }).catch(() => undefined);
-    await mkdir(dirname(runtimeProfileDir), { recursive: true, mode: 0o700 }).catch(() => undefined);
-    if (config.browser.cloneStrategy === "apfs-clone" && process.platform === "darwin") {
-      await spawnCp(profileCloneArgs(config, seedDir, runtimeProfileDir), { timeoutMs: options?.cpTimeoutMs ?? PROFILE_CLONE_TIMEOUT_MS });
-    } else {
-      await copyDirectory(seedDir, runtimeProfileDir, { recursive: true, force: true, verbatimSymlinks: true });
-    }
-    await removeChromiumProcessSingletonArtifacts(runtimeProfileDir);
-  });
-
-  return getSeedGeneration(config);
 }
 
 const AGENT_BROWSER_CLOSE_TIMEOUT_MS = 10_000;

@@ -23,7 +23,7 @@ import { getCookiesFromConfiguredChromiumSource } from "./chromium-cookie-source
 import { parseSnapshotEntries, stripSnapshotHints } from "./artifact-heuristics.mjs";
 import { buildAllowedChatGptOrigins, CHATGPT_ADD_FILES_LABEL, isChatGptComposerEntry } from "./chatgpt-ui-helpers.mjs";
 import { stripUrlQueryAndHash } from "./chatgpt-flow-helpers.mjs";
-import { buildAccountChooserCandidateLabels, classifyChatAuthPage, isAuthNavigationError, normalizeLoginProbeResult } from "./auth-flow-helpers.mjs";
+import { buildAccountChooserCandidateLabels, chatGptLoginProbeBody, classifyChatAuthPage, isAuthNavigationError, normalizeLoginProbeResult } from "./auth-flow-helpers.mjs";
 
 const rawConfig = process.argv[2];
 if (!rawConfig) {
@@ -590,112 +590,8 @@ async function seedCookiesIntoTarget(cookies) {
   return applied;
 }
 
-function buildLoginProbeScript(timeoutMs) {
-  return toAsyncJsonScript(`
-    const pageUrl = typeof location === 'object' && location?.href ? location.href : null;
-    const onAuthPage =
-      typeof location === 'object' &&
-      ((typeof location.hostname === 'string' && /^auth\.openai\.com$/i.test(location.hostname)) ||
-        (typeof location.pathname === 'string' && /^\\/(auth|login|signin|log-in)/i.test(location.pathname)));
-
-    const hasLoginCta = () => {
-      const candidates = Array.from(
-        document.querySelectorAll(
-          [
-            'a[href*="/auth/login"]',
-            'a[href*="/auth/signin"]',
-            'button[type="submit"]',
-            'button[data-testid*="login"]',
-            'button[data-testid*="log-in"]',
-            'button[data-testid*="sign-in"]',
-            'button[data-testid*="signin"]',
-            'button',
-            'a',
-          ].join(','),
-        ),
-      );
-      const textMatches = (text) => {
-        if (!text) return false;
-        const normalized = text.toLowerCase().trim();
-        return ['log in', 'login', 'sign in', 'signin', 'continue with'].some((needle) => normalized.startsWith(needle));
-      };
-      for (const node of candidates) {
-        if (!(node instanceof HTMLElement)) continue;
-        const label =
-          node.textContent?.trim() ||
-          node.getAttribute('aria-label') ||
-          node.getAttribute('title') ||
-          '';
-        if (textMatches(label)) return true;
-      }
-      return false;
-    };
-
-    let status = 0;
-    let error = null;
-    let bodyKeys = [];
-    let bodyHasId = false;
-    let bodyHasEmail = false;
-    let bodyIsAnonymous = false;
-    let resultName = '';
-    let responsePreview = '';
-    try {
-      if (typeof fetch === 'function') {
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), ${timeoutMs});
-        try {
-          const response = await fetch('/backend-api/me', {
-            cache: 'no-store',
-            credentials: 'include',
-            signal: controller.signal,
-          });
-          status = response.status || 0;
-          const contentType = response.headers.get('content-type') || '';
-          if (contentType.includes('application/json')) {
-            const data = await response.clone().json().catch(() => null);
-            if (data && typeof data === 'object' && !Array.isArray(data)) {
-              bodyKeys = Object.keys(data).slice(0, 12);
-              bodyHasId = typeof data.id === 'string' && data.id.length > 0;
-              bodyIsAnonymous = typeof data.id === 'string' && data.id.startsWith('ua-');
-              bodyHasEmail = typeof data.email === 'string' && data.email.includes('@');
-              const name = typeof data.name === 'string' ? data.name.trim() : '';
-              if (name) resultName = name;
-              try {
-                responsePreview = JSON.stringify(data).slice(0, 2000);
-              } catch (_error) {
-                responsePreview = '[unserializable]';
-              }
-            }
-          }
-        } finally {
-          clearTimeout(timeout);
-        }
-      }
-    } catch (err) {
-      error = err ? String(err) : 'unknown';
-    }
-
-    const domLoginCta = hasLoginCta();
-    const loginSignals = domLoginCta || onAuthPage;
-    return {
-      ok: !loginSignals && (status === 0 || status === 200),
-      status,
-      pageUrl,
-      domLoginCta,
-      onAuthPage,
-      error,
-      bodyKeys,
-      bodyHasId,
-      bodyHasEmail,
-      bodyIsAnonymous,
-      name: resultName,
-      responsePreview,
-    };
-  `);
-}
-
 async function loginProbe() {
-  const result = await evalPage(buildLoginProbeScript(LOGIN_PROBE_TIMEOUT_MS), "login probe eval");
+  const result = await evalPage(toAsyncJsonScript(chatGptLoginProbeBody(LOGIN_PROBE_TIMEOUT_MS, { includeAccount: true })), "login probe eval");
   return normalizeLoginProbeResult(result);
 }
 
