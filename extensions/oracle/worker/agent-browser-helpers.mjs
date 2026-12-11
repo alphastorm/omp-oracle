@@ -76,3 +76,7 @@ export function batchInvocation(commands) {
 export function fillCommand(ref, text) {
   return ["fill", ref, "--", text];
 }
+
+export function keepTabLiveCommand() {
+  return ["tab", "keep", "live"];
+}

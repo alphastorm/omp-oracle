@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { agentBrowserSpawnOptions } from "../extensions/oracle/shared/agent-browser-env.mjs";
 import { resolveAgentBrowserBinary, runCommand, closeAgentBrowserSession } from "../extensions/oracle/shared/process-helpers.mjs";
 import { parseSnapshotEntries } from "../extensions/oracle/worker/artifact-heuristics.mjs";
-import { batchInvocation, fillCommand } from "../extensions/oracle/worker/agent-browser-helpers.mjs";
+import { batchInvocation, fillCommand, keepTabLiveCommand } from "../extensions/oracle/worker/agent-browser-helpers.mjs";
 import { buildCookieSetArgs } from "../extensions/oracle/worker/auth-cookie-policy.mjs";
 
 const chrome = process.env.CHROME_BIN || ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/chromium", "/usr/bin/google-chrome"].find(existsSync);
@@ -25,8 +25,22 @@ const socket = join(root, "s");
 const project = join(root, "project");
 const profile = join(root, "profile");
 const original = process.cwd();
-const server = createServer((_req, res) => {
+const menuLabels = ["Add photos & files", "Web search", "Deep research"];
+const server = createServer((req, res) => {
   res.setHeader("content-type", "text/html");
+  if (req.url?.split("?", 1)[0] === "/background-menu") {
+    res.end(`<title>Background menu fixture</title><div id="menu"></div><script>
+      window.openMenu = () => {
+        const menu = document.getElementById("menu");
+        for (const label of ${JSON.stringify(menuLabels)}) {
+          const row = document.createElement("button");
+          menu.append(row);
+          requestAnimationFrame(() => { row.textContent = label; });
+        }
+      };
+    </script>`);
+    return;
+  }
   res.end(`<title>Oracle CLI fixture</title><p>Contract body string</p><textarea aria-label="Prompt"></textarea>
     <button data-testid="first" onclick="window.clicked=true">Copy</button><button data-testid="second">Copy</button>
     <input type="file"><a id="dl" download="probe.txt" href="data:text/plain,fixture">Download</a>`);
@@ -57,11 +71,13 @@ try {
   const launch = ["--session", "owner"];
   const connect = ["--session", "seed"];
   sessions = [launch, connect];
-  await run([...launch, "--profile", profile, "--headed", "--executable-path", chrome, "--args", "--disable-background-networking,--no-first-run", "--user-agent", "OracleContract", "open", url]);
+  const chromeArgs = "--disable-background-networking,--no-first-run,--disable-backgrounding-occluded-windows,--disable-renderer-backgrounding,--disable-background-timer-throttling";
+  await run([...launch, "--profile", profile, "--headed", "--executable-path", chrome, "--args", chromeArgs, "--user-agent", "OracleContract", "open", url]);
   const endpoint = new URL((await run([...launch, "get", "cdp-url"])).stdout);
   await run([...connect, "connect", endpoint.href]);
   assert.ok(JSON.parse((await run([...connect, "--json", "open", url])).stdout).data.targetId);
-  const pinned = ["--session", "pinned", "--cdp", `http://${endpoint.host}`, "--pin-tab"];
+  const pin = ["--cdp", `http://${endpoint.host}`, "--pin-tab"];
+  const pinned = ["--session", "pinned", ...pin];
   sessions.push(pinned);
   const cmd = (...args) => run([...pinned, ...args]);
   const opened = JSON.parse((await cmd("--json", "open", url)).stdout).data.targetId;
@@ -105,6 +121,44 @@ try {
   assert.ok(tabs.some((t) => t.active && t.targetId === opened));
   const closed = JSON.parse((await cmd("--json", "tab", "close")).stdout);
   assert.ok(closed.success && closed.data.targetId === opened);
+
+  const menuUrl = `${url}background-menu`;
+  for (const keepLive of [false, true]) {
+    const name = keepLive ? "live" : "control";
+    const background = ["--session", name, ...pin];
+    const foreground = ["--session", `${name}-foreground`, ...pin];
+    sessions.push(background, foreground);
+    const menuCmd = (...args) => run([...background, ...args]);
+    await menuCmd("open", "about:blank");
+    if (keepLive) await menuCmd(...keepTabLiveCommand());
+    await menuCmd("open", menuUrl);
+    // Creating a second pinned tab puts the menu tab in the background without switching it back.
+    await run([...foreground, "open", "about:blank"]);
+
+    async function expectMenuLabels(expected, message, timeoutMs = 250) {
+      await menuCmd("eval", "window.openMenu()");
+      const deadline = Date.now() + timeoutMs;
+      let labels;
+      do {
+        // Allow frames on the host clock; the background page's own timers may be throttled.
+        await sleep(250);
+        const snapshot = (await menuCmd("snapshot", "-i")).stdout;
+        labels = parseSnapshotEntries(snapshot).filter(({ kind }) => kind === "button").map(({ label }) => label);
+      } while (JSON.stringify(labels) !== JSON.stringify(expected) && Date.now() < deadline);
+      assert.deepEqual(labels, expected, message);
+      assert.equal(JSON.parse((await run([...foreground, "eval", "document.visibilityState"])).stdout), "visible", "The other pinned tab must stay visible");
+    }
+
+    if (!keepLive) {
+      assert.equal(JSON.parse((await menuCmd("eval", "document.visibilityState")).stdout), "hidden", "The control tab must be in the background");
+      await expectMenuLabels(menuLabels.map(() => undefined), "The background control menu rows must be unnamed");
+    } else {
+      // A loaded host may take longer than one wait to deliver frames; the control above stays unnamed however long it waits.
+      await expectMenuLabels(menuLabels, "Kept-live background menu rows must have names", 5000);
+      await menuCmd("open", `${menuUrl}?again=1`);
+      await expectMenuLabels(menuLabels, "Kept-live background menu rows must still have names after navigation", 5000);
+    }
+  }
 } catch (error) {
   if (sessions.length || error.code !== "ENOENT" || error.path !== binary) throw error;
   console.log("SKIP: agent-browser not installed");
