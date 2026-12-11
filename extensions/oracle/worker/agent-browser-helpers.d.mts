@@ -22,3 +22,4 @@ export declare function createAgentBrowserRunner(dependencies: AgentBrowserRunne
 export declare function parseEvalResult(stdout?: string): any;
 export declare function batchInvocation(commands: string[][]): { args: ["batch"]; input: string };
 export declare function fillCommand(ref: string, text: string): string[];
+export declare function keepTabLiveCommand(targetId: string): string[];

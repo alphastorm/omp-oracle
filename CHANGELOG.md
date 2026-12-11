@@ -4,6 +4,12 @@ Versions from `0.1.0` are `omp-oracle` releases; the numbering restarts for the 
 identity and does not continue upstream `pi-oracle`'s `0.7.x` line. The inherited upstream
 history is kept below the divider.
 
+## Unreleased
+
+### Fixed
+
+- keep each job's tab live while it is behind another tab: without animation frames a page's menus can stay unreadable to the worker, the state seen when jobs failed before sending with `Deep Research is not offered in the composer tools menu` or `Could not open model configuration UI`
+
 ## 0.4.18 - 2026-12-06
 
 ### Changed

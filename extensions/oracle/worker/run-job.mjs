@@ -23,7 +23,7 @@ import { closeAgentBrowserSession, killProcess, killProcessTree, readProcessStar
 import { getOracleJobsDir, getOracleStateDir, isTrustedOracleJobDir, isValidOracleJobId, listTrustedOracleJobIds } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
-import { AGENT_BROWSER_TIMEOUTS, AgentBrowserTimeoutError, createAgentBrowserRunner, parseEvalResult, batchInvocation, fillCommand } from "./agent-browser-helpers.mjs";
+import { AGENT_BROWSER_TIMEOUTS, AgentBrowserTimeoutError, createAgentBrowserRunner, parseEvalResult, batchInvocation, fillCommand, keepTabLiveCommand } from "./agent-browser-helpers.mjs";
 import { closeRelayTab } from "../shared/relay-browser-helpers.mjs";
 import { acquireManagedBrowser, managedBrowserReplaced, releaseManagedBrowser, sharedBrowserEndpoint, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import { RelayCdpClient } from "../shared/relay-cdp-client.mjs";
@@ -720,6 +720,18 @@ async function assertManagedBrowserUnchanged(job) {
   }
 }
 
+async function keepJobTabLive(job, targetId) {
+  try {
+    // The command answers in milliseconds; a driver that hangs must not hold the launch past the stale-job threshold.
+    await agentBrowser(job, ...keepTabLiveCommand(targetId), { timeoutMs: AGENT_BROWSER_TIMEOUTS.status });
+  } catch (error) {
+    if (managedBrowserChangedError) throw managedBrowserChangedError;
+    if (shuttingDown) return;
+    const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();
+    await log(`Could not keep the job's tab live (${reason}); menus may be unreadable while the tab is in the background.`);
+  }
+}
+
 async function launchBrowser(job, url) {
   await closeBrowser(job);
   if (job.config.browser.chatGptManagedProfileDir) job = await attachManagedBrowser(job);
@@ -735,6 +747,8 @@ async function launchBrowser(job, url) {
       throw new Error("The relay did not return an identity for the job-owned tab.");
     }
     currentJob = await mutateJob((latest) => ({ ...latest, relayTargetId: created.data.targetId }));
+    if (shuttingDown) return;
+    await keepJobTabLive(currentJob, created.data.targetId);
     if (shuttingDown) return;
     await assertManagedBrowserUnchanged(currentJob);
     await log(`Navigating job-owned relay tab ${currentJob.relayTargetId}`);
@@ -763,6 +777,7 @@ async function launchBrowser(job, url) {
   if (!opened.success || !opened.data?.targetId) throw new Error("The isolated browser did not identify the job's tab.");
   isolatedPageTarget = { endpoint: `http://${new URL(endpoint).host}`, targetId: opened.data.targetId };
   browserStarted = true;
+  await keepJobTabLive(job, opened.data.targetId);
 }
 
 function browserRunner(job) {
