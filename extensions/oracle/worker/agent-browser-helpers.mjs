@@ -77,6 +77,9 @@ export function fillCommand(ref, text) {
   return ["fill", ref, "--", text];
 }
 
-export function keepTabLiveCommand() {
-  return ["tab", "keep", "live"];
+/** The driver command that keeps one tab rendering while it is not the visible tab of its window.
+ * @param {string} targetId
+ */
+export function keepTabLiveCommand(targetId) {
+  return ["tab", "keep", "live", targetId];
 }

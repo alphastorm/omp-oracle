@@ -720,12 +720,15 @@ async function assertManagedBrowserUnchanged(job) {
   }
 }
 
-async function keepJobTabLive(job) {
+async function keepJobTabLive(job, targetId) {
   try {
-    await agentBrowser(job, ...keepTabLiveCommand());
+    // The command answers in milliseconds; a driver that hangs must not hold the launch past the stale-job threshold.
+    await agentBrowser(job, ...keepTabLiveCommand(targetId), { timeoutMs: AGENT_BROWSER_TIMEOUTS.status });
   } catch (error) {
     if (managedBrowserChangedError) throw managedBrowserChangedError;
-    await log(`Could not keep the job's tab live (${error instanceof Error ? error.message : String(error)}); menus may be unreadable while the tab is in the background.`);
+    if (shuttingDown) return;
+    const reason = (error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();
+    await log(`Could not keep the job's tab live (${reason}); menus may be unreadable while the tab is in the background.`);
   }
 }
 
@@ -745,7 +748,8 @@ async function launchBrowser(job, url) {
     }
     currentJob = await mutateJob((latest) => ({ ...latest, relayTargetId: created.data.targetId }));
     if (shuttingDown) return;
-    await keepJobTabLive(currentJob);
+    await keepJobTabLive(currentJob, created.data.targetId);
+    if (shuttingDown) return;
     await assertManagedBrowserUnchanged(currentJob);
     await log(`Navigating job-owned relay tab ${currentJob.relayTargetId}`);
     await agentBrowser(currentJob, "open", url);
@@ -773,7 +777,7 @@ async function launchBrowser(job, url) {
   if (!opened.success || !opened.data?.targetId) throw new Error("The isolated browser did not identify the job's tab.");
   isolatedPageTarget = { endpoint: `http://${new URL(endpoint).host}`, targetId: opened.data.targetId };
   browserStarted = true;
-  await keepJobTabLive(job);
+  await keepJobTabLive(job, opened.data.targetId);
 }
 
 function browserRunner(job) {

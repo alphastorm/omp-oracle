@@ -123,41 +123,47 @@ try {
   assert.ok(closed.success && closed.data.targetId === opened);
 
   const menuUrl = `${url}background-menu`;
+  // One observation window for both arms: rows are named within it under keep live and still unnamed at its end without.
+  const observeMs = 3000;
   for (const keepLive of [false, true]) {
     const name = keepLive ? "live" : "control";
     const background = ["--session", name, ...pin];
     const foreground = ["--session", `${name}-foreground`, ...pin];
     sessions.push(background, foreground);
     const menuCmd = (...args) => run([...background, ...args]);
-    await menuCmd("open", "about:blank");
-    if (keepLive) await menuCmd(...keepTabLiveCommand());
-    await menuCmd("open", menuUrl);
-    // Creating a second pinned tab puts the menu tab in the background without switching it back.
+    const visibility = async (session) => JSON.parse((await run([...session, "eval", "document.visibilityState"])).stdout);
+    const menuTab = JSON.parse((await menuCmd("--json", "open", "about:blank")).stdout).data.targetId;
+    // Created second, the other session's tab is the one in front before the command runs.
     await run([...foreground, "open", "about:blank"]);
+    assert.equal(await visibility(background), "hidden", "The menu tab must be in the background before the command");
+    if (keepLive) {
+      await menuCmd(...keepTabLiveCommand(menuTab));
+      assert.equal(await visibility(foreground), "visible", "tab keep live must not bring its tab to the front");
+    }
+    // Navigated while in the background, as a job's tab is once another job's tab was created after it.
+    assert.equal(JSON.parse((await menuCmd("--json", "open", menuUrl)).stdout).data.targetId, menuTab);
 
-    async function expectMenuLabels(expected, message, timeoutMs = 250) {
+    async function menuRowLabels() {
       await menuCmd("eval", "window.openMenu()");
-      const deadline = Date.now() + timeoutMs;
+      const deadline = Date.now() + observeMs;
       let labels;
       do {
-        // Allow frames on the host clock; the background page's own timers may be throttled.
+        // Frames arrive on the host clock; the background page's own timers may be throttled.
         await sleep(250);
         const snapshot = (await menuCmd("snapshot", "-i")).stdout;
         labels = parseSnapshotEntries(snapshot).filter(({ kind }) => kind === "button").map(({ label }) => label);
-      } while (JSON.stringify(labels) !== JSON.stringify(expected) && Date.now() < deadline);
-      assert.deepEqual(labels, expected, message);
-      assert.equal(JSON.parse((await run([...foreground, "eval", "document.visibilityState"])).stdout), "visible", "The other pinned tab must stay visible");
+      } while (Date.now() < deadline && !(keepLive && labels.every(Boolean)));
+      return labels;
     }
 
     if (!keepLive) {
-      assert.equal(JSON.parse((await menuCmd("eval", "document.visibilityState")).stdout), "hidden", "The control tab must be in the background");
-      await expectMenuLabels(menuLabels.map(() => undefined), "The background control menu rows must be unnamed");
+      assert.deepEqual(await menuRowLabels(), menuLabels.map(() => undefined), "The background control menu rows must stay unnamed");
     } else {
-      // A loaded host may take longer than one wait to deliver frames; the control above stays unnamed however long it waits.
-      await expectMenuLabels(menuLabels, "Kept-live background menu rows must have names", 5000);
+      assert.deepEqual(await menuRowLabels(), menuLabels, "Kept-live background menu rows must have names");
       await menuCmd("open", `${menuUrl}?again=1`);
-      await expectMenuLabels(menuLabels, "Kept-live background menu rows must still have names after navigation", 5000);
+      assert.deepEqual(await menuRowLabels(), menuLabels, "Kept-live background menu rows must still have names after navigation");
     }
+    assert.equal(await visibility(foreground), "visible", "The other pinned tab must stay visible");
   }
 } catch (error) {
   if (sessions.length || error.code !== "ENOENT" || error.path !== binary) throw error;
