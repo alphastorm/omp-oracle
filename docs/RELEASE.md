@@ -113,6 +113,108 @@ Fork entries appear first, newest first, and each entry records what was observe
 
 Recorded by the fork under the `omp-oracle` name, on the maintainer's macOS workstation. Artifact run ids are stored under the gitignored `.artifacts/` root.
 
+#### 0.4.19 (2026-12-10, `ef54f77`)
+
+Times below are UTC, on 2026-12-11.
+
+- Scope, one pull request, squash-merged:
+  - [#73](https://github.com/alphastorm/omp-oracle/pull/73) `8869ee1`: once a job's tab exists,
+    the worker asks the driver to keep it live (`tab keep live` with the tab's target id), so a
+    tab behind another tab keeps receiving animation frames and its menus stay readable. A driver
+    that refuses the command, or does not answer within 15 s, is logged in one line and the job
+    continues. The contract check gains a real-driver case whose control shows the failure state;
+    it fails with the keep-live step disabled.
+  - The pull request records its own evidence, including the reproduction without ChatGPT.
+- Preconditions: #46, the design proposal #17 and two dependency pull requests (#71, #72) were
+  open and are not part of this release; one low alert on a development-only dependency
+  (`minimatch`) was open. Upstream `main` was `401583f` (`pi-oracle` 0.7.54), 25 commits past the
+  last check: Windows installation and worker ownership, worker identity and start tokens,
+  structured results in code mode, exact byte bounds for previews, a job-watcher and lock fix,
+  and upstream's own documentation and dependency work. None of it is ported here. No oracle
+  worker, non-terminal job, or Chrome on the managed profile was running.
+- Independent review of #73: three reviewers, one read each of the first commit. No finding above
+  P2. Six findings were fixed in the second commit: the command names the job's tab by target id,
+  runs under the 15 s status timeout and stays quiet during shutdown, and the contract case puts
+  the other tab in front before the command, navigates the kept tab in the background, and uses
+  one observation window for both arms. One finding was tested and rejected: a pinned session
+  whose driver daemon was killed acted on the same target with its next command, not on a fresh
+  tab. The restarted daemon no longer keeps the tab live, which `docs/ARCHITECTURE.md` records.
+  The second commit was not sent back for another read.
+- Isolated sessions before the merge (fixture home, fake driver and Chrome): with the standard
+  fake a job fails `not_sent` at its first driver command, as before; with a fake that refuses the
+  command the worker logs one line and runs the next command; with a fake that hangs in it the
+  line comes after 15 s.
+- Live checks from source on `8869ee1`, before the prep commit, through the normal worker on a
+  throwaway copy of the managed profile, with `agent-browser` 0.45.0 on Oh My Pi 19.4.11:
+  - `07511f4a` instant, 32.4 s; `d5814e44`, a follow-up in the same conversation, 29.7 s, bound
+    to response index 1.
+  - Two overlapping jobs. `6b2135db` deep_research (94.1 s) had its tab by 06:26:51.394 and
+    `b117afc2` instant (32.2 s) had a second tab in the same browser by 06:26:54.414; on this
+    driver a new tab takes the front, as the contract case shows. The first job enabled and
+    verified the Deep Research tool at 06:26:55.976, then uploaded, sent, read the report from
+    the widget frame and collected the native export (446 bytes).
+  - No worker log holds the keep-live warning.
+  - The same overlap was not run on 0.4.18. The live run shows the fixed worker completing it,
+    not that this overlap caused the failures the fix answers.
+- Prep commit `ef54f77` (`chore(release): prepare omp-oracle 0.4.19`) was pushed to `main`
+  before the preset proof and the gate, which both ran on it. Hosted CI passed on it (run
+  [48728832752](https://github.com/alphastorm/omp-oracle/actions/runs/48728832752)).
+- Preset proof, one runner invocation (8/8; 291.5 s from the first job's creation to the last
+  job's completion), through the normal worker on the same throwaway copy, with `agent-browser`
+  0.45.0 on Oh My Pi 19.4.11. The usual local proof model was unavailable; a hosted model drove
+  the proof.
+  - Jobs, creation to completion: `5feacda8` pro_standard 31.9 s, `73a4d858` pro_extended
+    30.3 s, `c22609fc` thinking_light 31.2 s, `d1f9499e` thinking_standard 30.2 s, `6c304f59`
+    thinking_extended 31.5 s, `8cce381f` thinking_heavy 30.5 s, `f024c517` instant 31.2 s,
+    `0b295dd9` instant_auto_switch 30.3 s.
+  - Each worker log records one slider read, the stop it set, and the composer digest match. The
+    first job started on `Instant (1 of 5)`, where the live checks had left the account. No job
+    reopened the picker, took a stale-stop or missing-turn reload, or logged the keep-live
+    warning.
+- `release:check` passed on `ef54f77` in 155 s: `verify:oracle` (163 helper tests, 4 site tests,
+  3 documentation tests, the three typechecks, sanity, `pack:check` with 94 files), the capture
+  proof (synthetic, zero sends), the preset check, and doctor.
+  - Crabbox macOS: platform-build 37.8 s, real-extension 4.4 s. Ubuntu: 35.3 s and 4.5 s.
+  - Run ids `run-1796971093004-8fhq6k`, `run-1796971130833-bw7h0b`,
+    `run-1796971106311-0czyoe`, `run-1796971141570-jgg7hi`.
+- Release: `v0.4.19` at `ef54f77` pushed. Release run
+  [48730784973](https://github.com/alphastorm/omp-oracle/actions/runs/48730784973): `verify`
+  06:45:17–06:46:49Z (pnpm 12.26.0, frozen install), `publish` 06:46:52–06:47:03Z.
+  - `verify` pack: shasum `093d825d5274cbdcef8e4f1c06f48eaf01e7d5cd`, integrity
+    `sha512-yiHj/+P1BIHDC…Xpwd59u8XW+UA==`, 94 files.
+  - `publish` logged `Signed provenance statement`, transparency log index **4342922106**, and
+    `+ omp-oracle@0.4.19`.
+  - The [GitHub release](https://github.com/alphastorm/omp-oracle/releases/tag/v0.4.19) uses
+    the CHANGELOG section.
+- Registry, visible about four minutes after the publish:
+  - `dist.shasum` equals the `verify` pack shasum; `dist.fileCount` 94; `dist-tags.latest`
+    `0.4.19`.
+  - The attestation endpoint answered 200 on the first request. The SLSA provenance names commit
+    `ef54f77dad37e0701cfad454b0c74f10976c8d3b`, `refs/tags/v0.4.19`,
+    `.github/workflows/release.yml`, run attempt 1.
+  - Consumer check: `npm audit signatures` reported 2 packages with verified registry
+    signatures and 2 with verified attestations. The install resolves `@steipete/sweet-cookie`
+    0.4.6, as for 0.4.18.
+- MacBook activation: `omp plugin uninstall omp-oracle` and `omp plugin install omp-oracle@0.4.19`
+  completed. `omp plugin list` confirmed 0.4.19 on Oh My Pi 19.4.11, with `agent-browser` still
+  0.45.0. A model-free `/oracle-run preflight` from the installed entry point reported ready; no
+  browser launched.
+- Second workstation: a dry run validated the plugin install, then `git pull --ff-only` and
+  `bun install --frozen-lockfile` left the worktree clean and even with origin. The same
+  preflight reported ready under Oh My Pi 19.4.11. No browser launched and nothing was sent.
+- Post-install job `199dc91c` ran through the installed entry point (`pro_standard`, 32.9 s),
+  with the operator's configuration pointed at a fresh throwaway copy of the managed profile.
+  - The job completed with `extensionProvenance.packageVersion` 0.4.19 and the installed
+    `sourcePath`. The slider read `Instant (1 of 5)` and was set to Pro. The marker came back.
+    The account's saved tier is Pro.
+  - The driving agent's feedback: preflight passes without checking the sign-in, so a signed-out
+    profile surfaces only after the submission.
+- Sessions started before the install keep the old extension code until restarted: 4 on the
+  MacBook (including the release session) and none on the second workstation.
+- Not exercised: no live Grok job, `/oracle-auth` run, relay transport, or native Windows run.
+  What put the failed jobs' tabs behind another tab is not established, and the CPU cost of live
+  background tabs during long provider waits is not measured.
+
 #### 0.4.18 (2026-12-06, `5ce1aef`)
 
 Times below are UTC.
