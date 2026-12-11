@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { resolveNodeExecutable } from "../shared/process-helpers.mjs";
+import { resolveNodeExecutable, terminateTrackedProcess } from "../shared/process-helpers.mjs";
 import { sharedBrowserCleanupFields, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import { readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,11 +53,10 @@ import {
   reconcileStaleOracleJobs,
   resolveArchiveInputs,
   shouldAdvanceQueueAfterCancellation,
-  spawnWorker,
-  terminateWorkerPid,
   updateJob,
   type OracleJob,
 } from "./jobs.js";
+import { mergeWorkerHandoff, spawnOracleWorker, type OracleSpawnedWorker } from "../shared/job-coordination-helpers.mjs";
 import { isOracleProjectTrusted } from "./trust.js";
 import { getQueuePosition, promoteQueuedJobs, promoteQueuedJobsWithinAdmissionLock } from "./queue.js";
 import { resolveOracleProviderArchivePlan } from "./provider-capabilities.js";
@@ -1095,8 +1094,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         let queuedSubmissionDurable = false;
         let runtimeLeaseAcquired = false;
         let conversationLeaseAcquired = false;
-        let workerSpawned = false;
-        let spawnedWorker: Awaited<ReturnType<typeof spawnWorker>> | undefined;
+        let spawnedWorker: OracleSpawnedWorker | undefined;
 
         try {
           stage = "archiving";
@@ -1173,7 +1171,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               originSessionFile,
               config,
               runtime,
-              { initialState: queued ? "queued" : "submitted", createdAt: admittedAt },
+              { initialState: queued ? "queued" : "submitted", createdAt: admittedAt, archiveSha256: currentArchive.sha256 },
             );
             job = created;
             stage = "worker_launch";
@@ -1182,11 +1180,6 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               await rename(tempArchivePath, job.archivePath);
               throwIfSubmitAborted(signal, stage, job.id);
               if (queued) {
-                job = await updateJob(job.id, (current) => ({
-                  ...current,
-                  archiveSha256: currentArchive.sha256,
-                }));
-                throwIfSubmitAborted(signal, stage, job.id);
                 queuedSubmissionDurable = true;
                 return;
               }
@@ -1196,16 +1189,9 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               job = await settleFailedSubmission(created, effective);
               throw effective;
             }
-            spawnedWorker = await spawnWorker(workerPath, job.id);
-            workerSpawned = true;
+            spawnedWorker = await spawnOracleWorker(workerPath, job.id);
             const worker = spawnedWorker;
-            job = await updateJob(job.id, (current) => ({
-              ...current,
-              archiveSha256: currentArchive.sha256,
-              workerPid: worker.pid,
-              workerNonce: worker.nonce,
-              workerStartedAt: worker.startedAt,
-            }));
+            job = await updateJob(job.id, (current) => mergeWorkerHandoff(current, worker));
           }, { signal });
           if (!job || !archive) throw new Error(`Oracle submission ${jobId} did not persist job metadata durably`);
           if (ctx.hasUI) refreshOracleStatus(ctx);
@@ -1262,7 +1248,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               },
             };
           }
-          if (workerSpawned && latest && hasDurableWorkerHandoff(latest)) {
+          if (spawnedWorker && latest && hasDurableWorkerHandoff(latest)) {
             if (ctx.hasUI) refreshOracleStatus(ctx);
             return {
               content: [
@@ -1284,7 +1270,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               },
             };
           }
-          if (spawnedWorker && !await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.startedAt)) {
+          if (spawnedWorker && !await terminateTrackedProcess(spawnedWorker.pid, spawnedWorker.startedAt, { observedAt: spawnedWorker.observedAt })) {
             return buildOracleToolErrorResult("oracle_submit", effective, params, { job: latest ?? job });
           }
           if (job && (!latest || !isTerminalOracleJob(latest))) {
@@ -1293,7 +1279,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
           const cleanupReport = await cleanupRuntimeArtifacts({
             runtimeId: runtimeLeaseAcquired ? runtime.runtimeId : undefined,
             runtimeProfileDir: runtimeLeaseAcquired ? runtime.runtimeProfileDir : undefined,
-            runtimeSessionName: workerSpawned ? runtime.runtimeSessionName : undefined,
+            runtimeSessionName: spawnedWorker ? runtime.runtimeSessionName : undefined,
             conversationId: conversationLeaseAcquired ? target.conversationId : undefined,
             ...sharedBrowserCleanupFields(latest ?? job, config),
           }).catch(() => ({ attempted: [], warnings: [] }));

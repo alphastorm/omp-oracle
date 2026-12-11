@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import childProcess, { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { existsSync } from "node:fs";
 import fsPromises, { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
@@ -461,4 +461,196 @@ process.stdin.on("end", () => {
     assert.deepEqual(listLeaseMetadata("runtime"), []);
     assert.deepEqual(await readdir(temp), []);
   });
+});
+
+test("reconciliation frees reused PIDs without trusting legacy or missing start tokens", { skip: process.platform === "win32" }, async (t) => {
+  const jobs = await import("../extensions/oracle/lib/jobs.js");
+  const { readProcessStartedAtMillis } = await import("../extensions/oracle/shared/process-helpers.mjs");
+  const { countLiveRuntimeLeases } = await import("../extensions/oracle/lib/runtime.js");
+  const { listLeaseMetadata, writeLeaseMetadata, releaseLease } = await import("../extensions/oracle/lib/locks.js");
+  const { createJobForTest, completeJob } = await import("./oracle-sanity-support.js");
+  const prior = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+  const priorExited = once(prior, "exit");
+  await once(prior, "spawn");
+  let legacyToken: string;
+  try {
+    legacyToken = childProcess.execFileSync("ps", ["-o", "lstart=", "-p", String(prior.pid)], { encoding: "utf8" }).trim();
+  } finally {
+    prior.stdin.end();
+    await priorExited;
+  }
+  const occupant = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+  const exited = once(occupant, "exit");
+  t.after(async () => { occupant.stdin.end(); await exited; });
+  await once(occupant, "spawn");
+  const lastSeen = new Date(readProcessStartedAtMillis(occupant.pid) - 1000).toISOString();
+  const ids = await Promise.all(["active", "pending", "clean"].map(async (kind) => {
+    const id = await createJobForTest(config, root, join(root, `reused-${kind}.jsonl`));
+    if (kind !== "active") await completeJob(id, "failed");
+    const job = await jobs.updateJob(id, (job) => ({
+      ...job,
+      workerPid: occupant.pid,
+      workerStartedAt: kind === "pending" ? undefined : legacyToken,
+      heartbeatAt: lastSeen,
+      cleanupPending: kind === "pending",
+    }));
+    t.after(async () => {
+      await releaseLease("runtime", job.runtimeId);
+      await rm(jobs.getJobDir(id), { recursive: true, force: true });
+    });
+    await writeLeaseMetadata("runtime", job.runtimeId, { ...job, jobId: id });
+    return id;
+  }));
+  const kill = process.kill;
+  const signals: string[] = [];
+  const observeSignal = t.mock.method(process, "kill", (pid: number, signal?: string | number) => {
+    if (pid === occupant.pid && signal !== 0) {
+      signals.push(String(signal));
+      return true;
+    }
+    return kill(pid, signal);
+  });
+  try {
+    const repaired = await jobs.reconcileStaleOracleJobs();
+    assert.equal(repaired.find((job) => job.id === ids[0])?.status, "failed");
+    assert.equal(jobs.readJob(ids[1]!)?.cleanupPending, false);
+    assert.equal(countLiveRuntimeLeases(), 0);
+    assert.equal(listLeaseMetadata<{ jobId: string }>("runtime").filter((lease) => ids.slice(0, 2).includes(lease.jobId)).length, 0);
+    assert.deepEqual(signals, []);
+  } finally {
+    observeSignal.mock.restore();
+  }
+});
+
+test("reconciliation retries a requested cancellation despite a fresh heartbeat", { skip: process.platform === "win32" }, async (t) => {
+  const jobs = await import("../extensions/oracle/lib/jobs.js");
+  const { waitForProcessStartedAt } = await import("../extensions/oracle/shared/process-helpers.mjs");
+  const { createJobForTest } = await import("./oracle-sanity-support.js");
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+  const exited = once(child, "exit");
+  await once(child, "spawn");
+  const token = await waitForProcessStartedAt(child.pid);
+  assert.ok(token);
+  const id = await createJobForTest(config, root, join(root, "retry-cancel.jsonl"));
+  t.after(async () => {
+    child.stdin.end();
+    await exited;
+    await rm(jobs.getJobDir(id), { recursive: true, force: true });
+  });
+  const job = await jobs.updateJob(id, (current) => ({
+    ...current, workerPid: child.pid, workerStartedAt: token, heartbeatAt: new Date().toISOString(),
+  }));
+  const exec = childProcess.execFileSync;
+  const failed = t.mock.method(childProcess, "execFileSync", (file: string, ...args: unknown[]) => {
+    if (file === "ps") throw Object.assign(new Error("injected identity timeout"), { code: "ETIMEDOUT" });
+    return Reflect.apply(exec, childProcess, [file, ...args]);
+  });
+  syncBuiltinESMExports();
+  try {
+    const pending = await jobs.cancelOracleJob(id, "fixture cancellation");
+    assert.ok(pending.cancelRequestedAt);
+    assert.equal(pending.status, "submitted");
+    assert.ok(existsSync(job.archivePath));
+  } finally {
+    failed.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal((await jobs.reconcileStaleOracleJobs()).find((entry) => entry.id === id)?.status, "cancelled");
+  assert.deepEqual(await exited, [null, "SIGTERM"]);
+  assert.equal(existsSync(job.archivePath), false);
+});
+
+test("worker ownership survives a failed submit or queue handoff write", { skip: process.platform === "win32", timeout: 15_000 }, async (t) => {
+  const jobs = await import("../extensions/oracle/lib/jobs.js");
+  const { promoteQueuedJobs } = await import("../extensions/oracle/lib/queue.js");
+  const { registerOracleTools } = await import("../extensions/oracle/lib/tools.js");
+  const { listLeaseMetadata, releaseLease } = await import("../extensions/oracle/lib/locks.js");
+  const { createJobForTest } = await import("./oracle-sanity-support.js");
+  const workerPath = join(repoRoot, "extensions/oracle/worker/run-job.mjs");
+  const project = join(root, "handoff-project");
+  const session = join(project, "session.jsonl");
+  const configPath = join(agentDir, "extensions", "oracle.json");
+  await mkdir(join(project, ".git"), { recursive: true });
+  await writeFile(join(project, "context.txt"), "context\n");
+  await writeFile(session, "");
+  await writeFile(configPath, JSON.stringify({ browser: { executablePath: process.execPath, cloneStrategy: "copy" } }));
+  t.after(() => rm(configPath, { force: true }));
+  const harness = createPiHarness();
+  registerOracleTools(harness, workerPath);
+  const ctx = createExtensionCtx({ getSessionFile: () => session } as Parameters<typeof createExtensionCtx>[0], undefined, project, "print");
+  for (const kind of ["submit", "queue"] as const) {
+    await t.test(kind, async (subtest) => {
+      const driverEntered = join(root, `handoff-inventory-${kind}`);
+      // Block the worker's first inventory call; subsequent cleanup inventories complete immediately.
+      await writeFile(fakeBinary, `#!${process.execPath}
+const fs = require("node:fs");
+if (process.argv[2] === "--version") console.log("agent-browser 0.45.0");
+if (process.argv.slice(2).join(" ") === "session list") {
+  try { fs.writeFileSync(${JSON.stringify(driverEntered)}, "", { flag: "wx" }); }
+  catch (error) { if (error.code !== "EEXIST") throw error; process.exit(0); }
+  setTimeout(() => process.exit(1), 4000);
+}`);
+      const modified = new Date(Date.now() + ++driverRevision * 2_000);
+      await utimes(fakeBinary, modified, modified);
+      let child: ChildProcess | undefined;
+      let exited: Promise<unknown[]> | undefined;
+      let id = kind === "queue" ? await createJobForTest(config, project, session, { initialState: "queued" }) : undefined;
+      let handoffFailed = false;
+      const realSpawn = childProcess.spawn;
+      const realExec = childProcess.execFileSync;
+      const realRename = fsPromises.rename;
+      const spawning = subtest.mock.method(childProcess, "spawn", (...args: Parameters<typeof realSpawn>) => {
+        const spawned = Reflect.apply(realSpawn, childProcess, args) as ChildProcess;
+        const argv = args[1];
+        if (Array.isArray(argv) && argv[0] === workerPath) {
+          child = spawned;
+          id = argv[1];
+          exited = once(spawned, "exit");
+        }
+        return spawned;
+      });
+      const probing = subtest.mock.method(childProcess, "execFileSync", (file: string, ...args: unknown[]) => {
+        if (file === "ps" && Array.isArray(args[0]) && child?.pid && args[0].includes(String(child.pid))) return "";
+        return Reflect.apply(realExec, childProcess, [file, ...args]);
+      });
+      const renaming = subtest.mock.method(fsPromises, "rename", async (...args: Parameters<typeof realRename>) => {
+        if (id && args[1] === join(jobs.getJobDir(id), "job.json") && child &&
+          JSON.parse(await readFile(args[0], "utf8")).workerPid === child.pid && !handoffFailed) {
+          handoffFailed = true;
+          throw Object.assign(new Error("injected PID handoff rename failure"), { code: "ENOSPC" });
+        }
+        return realRename(...args);
+      });
+      syncBuiltinESMExports();
+      try {
+        if (kind === "queue") await promoteQueuedJobs({ workerPath, source: "handoff-test" });
+        else await harness.tools.get("oracle_submit")!.execute!(
+          "handoff-test", { prompt: "Fixture; do not send.", files: ["context.txt"], preset: "instant" }, undefined, undefined, ctx,
+        );
+        assert.ok(id && child?.pid && handoffFailed, "the real worker was spawned and the host PID write failed");
+        child.ref();
+        await waitForFile(driverEntered);
+        const before = jobs.readJob(id)!;
+        assert.ok(jobs.isActiveOracleJob(before));
+        const pending = await jobs.cancelOracleJob(id);
+        assert.equal(pending.status, before.status, "do not finalize cancellation while the running worker cannot be verified");
+        assert.equal(pending.workerPid, child.pid, "a worker reaching the driver must have durable ownership even if the host write failed");
+        if (kind === "submit") assert.match(pending.archiveSha256 ?? "", /^[0-9a-f]{64}$/);
+        assert.ok(existsSync(before.archivePath));
+        assert.ok(listLeaseMetadata<{ jobId: string }>("runtime").some((lease) => lease.jobId === id));
+      } finally {
+        spawning.mock.restore();
+        probing.mock.restore();
+        renaming.mock.restore();
+        syncBuiltinESMExports();
+        if (child && child.exitCode === null && child.signalCode === null) { child.ref(); child.kill("SIGTERM"); }
+        await exited;
+        const job = id && jobs.readJob(id);
+        if (job) {
+          await releaseLease("runtime", job.runtimeId);
+          await rm(jobs.getJobDir(job.id), { recursive: true, force: true });
+        }
+      }
+    });
+  }
 });

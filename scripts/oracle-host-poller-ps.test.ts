@@ -49,10 +49,13 @@ test("scans and poller footer/readiness ticks never synchronously read process t
   const startedAt = children.map((child) => `ps-utc:${original("ps", ["-o", "lstart=", "-p", String(child.pid)], {
     encoding: "utf8", env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
   }).trim()}`);
-  await jobs.updateJob(id, (job) => ({ ...job, workerPid: children[0].pid, workerStartedAt: startedAt[0], heartbeatAt: new Date().toISOString() }));
+  const legacy = startedAt.map((token) => token.slice("ps-utc:".length));
+  await jobs.updateJob(id, (job) => ({
+    ...job, workerPid: children[0].pid, workerStartedAt: legacy[0], workerStartedAtUtc: startedAt[0], heartbeatAt: new Date().toISOString(),
+  }));
   const leaseKey = "other-live-session";
   await writeLeaseMetadata("wakeup-target", leaseKey, { leaseKey, projectId: root, sessionId: join(root, "other.jsonl"),
-    processPid: children[1].pid, processStartedAt: startedAt[1], updatedAt: new Date().toISOString() });
+    processPid: children[1].pid, processStartedAt: legacy[1], processStartedAtUtc: startedAt[1], updatedAt: new Date().toISOString() });
   synchronousReads = 0;
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
   assert.equal(synchronousReads, 0, "scan must asynchronously prime the worker and wake-up lease pids");
@@ -72,13 +75,13 @@ test("scans and poller footer/readiness ticks never synchronously read process t
   assert.equal(synchronousReads, 0, "tick and readiness footer refreshes must prime expired identities asynchronously");
   assert.ok(ctx.ui.statuses.length > statusesBefore);
   assert.equal(ctx.ui.statuses.at(-1)?.value, "oracle: running");
-  assert.equal(jobs.readJob(id)?.workerStartedAt, startedAt[0]);
+  assert.equal(jobs.readJob(id)?.workerStartedAt, legacy[0]);
   assert.equal(jobs.readJob(id)?.status, "submitted");
 
   const heldId = await createJobForTest(DEFAULT_CONFIG, root, sessionFile);
   await completeJob(heldId, "failed");
   const held = await jobs.updateJob(heldId, (job) => ({
-    ...job, workerPid: children[1].pid, workerStartedAt: startedAt[1].slice("ps-utc:".length),
+    ...job, workerPid: children[1].pid, workerStartedAt: legacy[1],
   }));
   await writeLeaseMetadata("runtime", held.runtimeId, { ...held, jobId: heldId });
   assert.equal((await jobs.removeTerminalOracleJob(held)).removed, false, "a live PID with a legacy token still holds its job files");

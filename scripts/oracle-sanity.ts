@@ -2941,6 +2941,7 @@ async function testCancelFailureDoesNotPromoteQueuedJobs(config: OracleConfig): 
       ...job,
       workerPid: stuckWorkerPid,
       workerStartedAt: "mismatched-start-time",
+      workerObservedAt: new Date().toISOString(),
       heartbeatAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
     }));
 
@@ -3054,6 +3055,7 @@ async function testQueuedPromotionKillsWorkerWhenMetadataWriteFails(config: Orac
         });
         child.unref();
         spawnedPid = child.pid;
+        assert(spawnedPid !== undefined, "write-failure fixture should spawn a worker PID");
         const startedAt = await waitForProcessStartedAt(spawnedPid);
         assert(startedAt, "spawned fixture worker needs a verified identity before cleanup can stop it");
 
@@ -3061,7 +3063,7 @@ async function testQueuedPromotionKillsWorkerWhenMetadataWriteFails(config: Orac
         await rename(jobJsonPath, `${jobJsonPath}.bak`);
         await mkdir(jobJsonPath, { recursive: true, mode: 0o700 });
 
-        return { pid: child.pid, nonce: "write-fail", startedAt };
+        return { pid: spawnedPid, nonce: "write-fail", startedAt };
       },
     });
 
@@ -3860,14 +3862,9 @@ async function testOraclePinOnlySourceContracts(): Promise<void> {
   assert(extensionSource.includes('["print", "json", "rpc"].includes(ctx.mode)'), "oracle prompt fallback should keep print/json/rpc prompt-template expansion available");
   assert(workerSource.includes("waiting for send acceptance"), "worker should surface provider rate-limit modals after clicking send instead of reporting generic send acceptance failure");
   assert(workerSource.includes("clicking Retry once"), "worker should retry one response-delivery failure before failing");
-  assert(workerSource.includes("promoteQueuedJobsAfterCleanup"), "worker should promote queued jobs after cleanup for autonomous queue advancement");
   assert(sharedJobCoordinationSource.includes("Queued oracle archive is missing:"), "cleanup-driven promotion should fail queued jobs whose archive is missing");
   assert(!workerSource.includes("if (!existsSync(current.archivePath)) continue;"), "cleanup-driven promotion should not silently skip archive-missing queued jobs");
   assert(workerSource.includes('if (["complete", "failed", "cancelled"].includes(String(latest.status || ""))) return latest;'), "cleanup-driven promotion failure should mark killed jobs terminal even if they advanced beyond submitted");
-  assert(workerSource.includes("spawnDetachedNodeProcess"), "cleanup-driven worker promotion should capture worker start time through the shared detached-process helper");
-  assert(!workerSource.includes("workerStartedAt: undefined"), "cleanup-driven worker promotion should not drop worker start time metadata");
-  assert(sharedJobCoordinationSource.includes("if (job.workerPid) return true;"), "worker-side durable handoff checks should require a persisted pid");
-  assert(!sharedJobCoordinationSource.includes('if (job.status === "waiting") return true;'), "worker-side durable handoff checks should not trust phase alone without a persisted pid");
   assert(sharedLifecycleSource.includes("transitionOracleJobPhase"), "worker/extension lifecycle changes should flow through the shared lifecycle transition helper");
   assert(workerSource.includes("cleanupWarnings = await cleanupRuntime(job);"), "cleanup-driven queued promotion should tear down runtime artifacts after spawned-worker failures");
   assert(workerSource.includes('["button", "radio", "menuitemradio"].includes(candidate.kind || "")'), "worker should accept radio-style model family controls in addition to button controls");

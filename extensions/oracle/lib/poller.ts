@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildOracleStatusText, buildOracleWakeupBatchNotificationContent, buildOracleWakeupNotificationContent, type OracleReadinessStatus } from "../shared/job-observability-helpers.mjs";
-import { isProcessAlive, primeProcessStartedAt, readProcessStartedAt, trackedProcessState } from "../shared/process-helpers.mjs";
+import { isProcessAlive, primeProcessStartedAt, readLegacyProcessStartedAt, readProcessStartedAt, trackedProcessState } from "../shared/process-helpers.mjs";
 import { parseTimestamp } from "../shared/time-helpers.mjs";
 import { isLockTimeoutError, listLeaseMetadata, releaseLease, withGlobalReconcileLock, writeLeaseMetadata } from "./locks.js";
 import {
@@ -63,6 +63,7 @@ interface OracleWakeupTargetLeaseMetadata {
   sessionId: string;
   processPid: number;
   processStartedAt?: string;
+  processStartedAtUtc?: string;
   updatedAt: string;
 }
 
@@ -101,7 +102,7 @@ function jobMatchesContext(job: { projectId: string; sessionId: string }, sessio
   return job.projectId === projectId && job.sessionId === sessionId;
 }
 
-function getWakeupTargetLeaseKey(sessionKey: string, processPid = process.pid, processStartedAt = readProcessStartedAt(process.pid) || "unknown"): string {
+function getWakeupTargetLeaseKey(sessionKey: string, processPid = process.pid, processStartedAt = readLegacyProcessStartedAt(process.pid) || "unknown"): string {
   return `${sessionKey}::${processPid}::${processStartedAt}`;
 }
 
@@ -128,7 +129,7 @@ async function collectLiveWakeupTargetLeases(now = Date.now()): Promise<Array<Or
   const liveTargets: Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }> = [];
   for (const lease of leases) {
     // An inconclusive probe does not displace a live session's lease before its TTL.
-    if (trackedProcessState(lease.processPid, lease.processStartedAt) === "dead") {
+    if (trackedProcessState(lease.processPid, lease.processStartedAtUtc ?? lease.processStartedAt, false, lease.updatedAt) === "dead") {
       await releaseLease(WAKEUP_TARGET_LEASE_KIND, lease.leaseKey).catch(() => undefined);
       continue;
     }
@@ -289,7 +290,7 @@ async function scan(
 
   const projectId = getProjectId(snapshot.cwd);
   const sessionId = getSessionId(currentSessionFile, projectId);
-  const processStartedAt = readProcessStartedAt(process.pid);
+  const processStartedAt = readLegacyProcessStartedAt(process.pid);
   const wakeupTargetLeaseKey = getWakeupTargetLeaseKey(pollerKey, process.pid, processStartedAt || "unknown");
   const resolveLiveWakeupTargets = hooks.collectLiveWakeupTargets ?? collectLiveWakeupTargets;
   await writeLeaseMetadata(WAKEUP_TARGET_LEASE_KIND, wakeupTargetLeaseKey, {
@@ -298,6 +299,7 @@ async function scan(
     sessionId,
     processPid: process.pid,
     processStartedAt,
+    processStartedAtUtc: readProcessStartedAt(process.pid),
     updatedAt: new Date().toISOString(),
   }).catch(() => undefined);
   if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;

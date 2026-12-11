@@ -1,13 +1,27 @@
+import type { OracleJobLifecycleEvent } from "./job-lifecycle-helpers.mjs";
 import type { trackedProcessState } from "./process-helpers.mjs";
 
-export interface OracleDurableWorkerHandoffJobLike {
-  status?: string;
+export interface OracleWorkerIdentity {
   workerPid?: number;
+  workerNonce?: string;
+  workerStartedAt?: string;
+  workerStartedAtUtc?: string;
+  workerObservedAt?: string;
 }
 
-export interface OracleAdmissionBlockingJobLike extends OracleDurableWorkerHandoffJobLike {
+export interface OracleAdmissionBlockingJobLike extends OracleWorkerIdentity {
+  status?: string;
   cleanupPending?: boolean;
-  workerStartedAt?: string;
+  heartbeatAt?: string;
+  lifecycleEvents?: OracleJobLifecycleEvent[];
+}
+
+export interface OracleSpawnedWorker {
+  pid: number;
+  nonce?: string;
+  startedAt?: string;
+  legacyStartedAt?: string;
+  observedAt?: string;
 }
 
 export interface OracleRuntimeLeaseMetadataLike {
@@ -59,13 +73,17 @@ export interface OracleQueuedPromotionOptions<TJob extends { id: string; archive
   onDurableHandoff?: (job: TJob, latest?: TJob) => Promise<void> | void;
 }
 
-export declare function isQueuedOracleJob(job: OracleDurableWorkerHandoffJobLike | undefined): boolean;
+export declare function isQueuedOracleJob(job: { status?: string } | undefined): boolean;
 export declare function shouldRemoveJobArchive(job: { archivePath?: unknown; archiveDeletedAfterUpload?: unknown }): boolean;
 export declare function compareQueuedOracleJobs(
   left: { createdAt: string; queuedAt?: string; id: string },
   right: { createdAt: string; queuedAt?: string; id: string },
 ): number;
-export declare function hasDurableWorkerHandoff(job: OracleDurableWorkerHandoffJobLike | undefined): boolean;
+export declare function hasDurableWorkerHandoff(job: { status?: string; workerPid?: number } | undefined): boolean;
+export declare function spawnOracleWorker(workerPath: string, jobId: string): Promise<OracleSpawnedWorker>;
+export declare function mergeWorkerHandoff<TJob extends OracleWorkerIdentity>(job: TJob, worker: OracleSpawnedWorker): TJob & OracleWorkerIdentity;
+export declare function jobWorkerState(job: OracleAdmissionBlockingJobLike, readState?: typeof trackedProcessState): ReturnType<typeof trackedProcessState>;
+export declare function terminateJobWorker(job: OracleAdmissionBlockingJobLike): Promise<boolean>;
 export declare function hasAdmissionBlockingWorker(
   job: OracleAdmissionBlockingJobLike | undefined,
   readState?: typeof trackedProcessState,

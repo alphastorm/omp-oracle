@@ -5,13 +5,14 @@
 // Invariants/Assumptions: Process identity is validated with `ps -o lstart=` to defend against PID reuse on macOS.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
+import { once } from "node:events";
 import { existsSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-helpers.mjs";
 import { agentBrowserSpawnOptions } from "./agent-browser-env.mjs";
-import { sleep } from "./time-helpers.mjs";
+import { parseTimestamp, sleep } from "./time-helpers.mjs";
 
 /** @typedef {import("./process-helpers.d.mts").OracleTrackedProcessOptions} OracleTrackedProcessOptions */
 /** @typedef {import("./process-helpers.d.mts").OracleDetachedProcessHandle} OracleDetachedProcessHandle */
@@ -218,6 +219,8 @@ const PROCESS_START_TIME_CACHE_TTL_MS = 2_000;
 const PS_START_TOKEN_PREFIX = "ps-utc:";
 /** @type {Map<number, { startedAt: string; readAt: number }>} */
 const processStartTimeCache = new Map();
+/** @type {string | undefined} */
+let ownLegacyStartToken;
 
 function processStartProbeEnv() {
   const env = sweetCookieSafeStoragePasswordScrubbedEnv();
@@ -239,7 +242,7 @@ function parseProcessStartToken(token) {
   if (process.platform === "win32") {
     return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(token) ? Date.parse(token) : NaN;
   }
-  return token.startsWith(PS_START_TOKEN_PREFIX)
+  return /^ps-utc:[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4}$/.test(token)
     ? Date.parse(`${token.slice(PS_START_TOKEN_PREFIX.length)} UTC`) : NaN;
 }
 
@@ -286,6 +289,28 @@ export function readProcessStartedAt(pid) {
   if (!isValidProcessPid(pid)) return undefined;
   if (pid !== process.pid && !isProcessAlive(pid)) return undefined;
   return cachedProcessStartToken(pid) ?? readProcessStartedAtSynchronously(pid);
+}
+
+/**
+ * The previous release compares its persisted token against `ps` byte for byte. Keep its
+ * original environment and spacing for that field; never use this read to authorize a signal.
+ * @param {number | undefined} pid
+ * @returns {string | undefined}
+ */
+export function readLegacyProcessStartedAt(pid) {
+  if (process.platform === "win32") return readProcessStartedAt(pid);
+  if (!isValidProcessPid(pid)) return undefined;
+  if (pid === process.pid && ownLegacyStartToken !== undefined) return ownLegacyStartToken;
+  if (pid !== process.pid && !isProcessAlive(pid)) return undefined;
+  try {
+    const token = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8", env: sweetCookieSafeStoragePasswordScrubbedEnv(), timeout: 5_000,
+    }).trim() || undefined;
+    if (pid === process.pid) ownLegacyStartToken = token;
+    return token;
+  } catch {
+    return undefined;
+  }
 }
 
 /** @param {number | undefined} pid */
@@ -364,21 +389,31 @@ export function isProcessAlive(pid) {
 }
 
 /**
- * A live PID without a comparable token is not proof of ownership or of PID reuse.
- * Older POSIX tokens recorded neither the writer's timezone nor its locale.
+ * A legacy or missing token cannot prove ownership. It can still be excluded when the
+ * occupant started strictly after the recorded process had already been seen running.
  * @param {number | undefined} pid
  * @param {unknown} startedAt
  * @param {boolean} [fresh]
+ * @param {string} [observedAt] An upper bound on the recorded process's start, not its enqueue time.
  * @returns {"alive" | "dead" | "unknown"}
  */
-export function trackedProcessState(pid, startedAt, fresh = false) {
-  if (!isValidProcessPid(pid) || !isProcessAlive(pid)) return "dead";
-  if (!Number.isFinite(parseProcessStartToken(startedAt))) return "unknown";
-  if (!fresh && cachedProcessStartToken(pid) === startedAt) return "alive";
+export function trackedProcessState(pid, startedAt, fresh = false, observedAt) {
+  if (!isValidProcessPid(pid)) return "unknown";
+  if (!isProcessAlive(pid)) return "dead";
+  const comparable = Number.isFinite(parseProcessStartToken(startedAt));
+  const observedMs = !comparable && typeof observedAt === "string" ? parseTimestamp(observedAt) : undefined;
+  if (!comparable && observedMs === undefined) return "unknown";
+  if (!fresh) {
+    const cached = cachedProcessStartToken(pid);
+    if (comparable && cached === startedAt) return "alive";
+    if (observedMs !== undefined && parseProcessStartToken(cached) <= observedMs) return "unknown";
+  }
   // A cached mismatch can predate the tracked process. Recheck before releasing ownership.
   const actual = readProcessStartedAtSynchronously(pid);
-  if (!Number.isFinite(parseProcessStartToken(actual))) return isProcessAlive(pid) ? "unknown" : "dead";
-  return actual === startedAt ? "alive" : "dead";
+  const actualMs = parseProcessStartToken(actual);
+  if (!Number.isFinite(actualMs)) return isProcessAlive(pid) ? "unknown" : "dead";
+  if (comparable) return actual === startedAt ? "alive" : "dead";
+  return observedMs !== undefined && actualMs > observedMs ? "dead" : "unknown";
 }
 
 /** @param {number} pid @param {number} graceMs */
@@ -415,8 +450,8 @@ export async function waitForProcessStartedAt(pid, timeoutMs = 2_000) {
  * @returns {Promise<boolean>}
  */
 export async function terminateTrackedProcess(pid, startedAt, options = {}) {
-  if (!isValidProcessPid(pid)) return true;
-  const beforeTerm = trackedProcessState(pid, startedAt, true);
+  if (!isValidProcessPid(pid)) return false;
+  const beforeTerm = trackedProcessState(pid, startedAt, true, options.observedAt);
   if (beforeTerm !== "alive") return beforeTerm === "dead";
 
   try {
@@ -447,9 +482,18 @@ export async function spawnDetachedNodeProcess(scriptPath, args = []) {
     env: sweetCookieSafeStoragePasswordScrubbedEnv(),
     stdio: "ignore",
   });
+  const observedAt = new Date().toISOString();
+  await once(child, "spawn");
+  const pid = /** @type {number} */ (child.pid);
   child.unref();
+  const startedAt = await waitForProcessStartedAt(pid);
+  if (child.exitCode !== null || child.signalCode !== null || parseProcessStartToken(startedAt) > Date.parse(observedAt)) {
+    return { pid, observedAt };
+  }
   return {
-    pid: child.pid,
-    startedAt: await waitForProcessStartedAt(child.pid),
+    pid,
+    observedAt,
+    startedAt,
+    legacyStartedAt: readLegacyProcessStartedAt(pid),
   };
 }

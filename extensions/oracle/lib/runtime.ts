@@ -10,7 +10,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { assertNotKnownBrowserUserDataPath, sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
-import { jobBlocksAdmission } from "../shared/job-coordination-helpers.mjs";
+import { jobBlocksAdmission, type OracleAdmissionBlockingJobLike } from "../shared/job-coordination-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
 import { closeAgentBrowserSession, resolveAgentBrowserBinary } from "../shared/process-helpers.mjs";
 import { assertRelayReady, closeRelayTab } from "../shared/relay-browser-helpers.mjs";
@@ -400,18 +400,8 @@ function activeJobExists(jobId: string): boolean {
   const path = join(getOracleJobsDir(), `oracle-${jobId}`, "job.json");
   if (!existsSync(path)) return false;
   try {
-    const job = JSON.parse(readFileSync(path, "utf8")) as {
-      status?: string;
-      cleanupPending?: unknown;
-      workerPid?: unknown;
-      workerStartedAt?: unknown;
-    };
-    return jobBlocksAdmission({
-      status: typeof job.status === "string" ? job.status : undefined,
-      cleanupPending: job.cleanupPending === true,
-      workerPid: typeof job.workerPid === "number" ? job.workerPid : undefined,
-      workerStartedAt: typeof job.workerStartedAt === "string" ? job.workerStartedAt : undefined,
-    });
+    const job = JSON.parse(readFileSync(path, "utf8")) as OracleAdmissionBlockingJobLike | null;
+    return jobBlocksAdmission(job ?? undefined);
   } catch {
     return false;
   }

@@ -15,11 +15,13 @@ import {
   compareQueuedOracleJobs,
   hasDurableWorkerHandoff,
   jobBlocksAdmission,
+  mergeWorkerHandoff,
   runQueuedJobPromotionPass,
   shouldRemoveJobArchive,
+  spawnOracleWorker,
 } from "../shared/job-coordination-helpers.mjs";
 import { appendOracleJobLifecycleEvent, applyOracleJobCleanupWarnings, clearOracleJobCleanupState, TERMINAL_ORACLE_JOB_STATUSES, timedOutRecollectionBinding, transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
-import { closeAgentBrowserSession, killProcess, killProcessTree, readProcessStartedAt, resolveAgentBrowserBinary, runCommand as spawnCommand, spawnDetachedNodeProcess, terminateTrackedProcess } from "../shared/process-helpers.mjs";
+import { closeAgentBrowserSession, killProcess, killProcessTree, readLegacyProcessStartedAt, readProcessStartedAt, resolveAgentBrowserBinary, runCommand as spawnCommand, terminateTrackedProcess } from "../shared/process-helpers.mjs";
 import { getOracleJobsDir, getOracleStateDir, isTrustedOracleJobDir, isValidOracleJobId, listTrustedOracleJobIds } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
@@ -185,10 +187,6 @@ async function ensurePrivateDir(path) {
   await chmod(path, 0o700).catch(() => undefined);
 }
 
-async function terminateWorkerPid(pid, startedAt, options = {}) {
-  return terminateTrackedProcess(pid, startedAt, options);
-}
-
 async function secureWriteText(path, content) {
   const tmpPath = `${path}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tmpPath, content, { encoding: "utf8", mode: 0o600 });
@@ -255,7 +253,7 @@ async function mutateJob(mutator) {
   return withLock(ORACLE_STATE_DIR, "job", jobId, { processPid: process.pid, action: "mutateJob" }, async () => {
     const job = await readJobUnlocked();
     const next = mutator(job);
-    await writeJobUnlocked(next);
+    if (next !== job) await writeJobUnlocked(next);
     currentJob = next;
     return next;
   });
@@ -440,15 +438,6 @@ async function tryAcquireConversationLeaseForJob(job, createdAt) {
   return true;
 }
 
-async function spawnDetachedWorker(targetJobId) {
-  const child = await spawnDetachedNodeProcess(WORKER_SCRIPT_PATH, [targetJobId]);
-  return {
-    pid: child.pid,
-    workerNonce: randomUUID(),
-    workerStartedAt: child.startedAt,
-  };
-}
-
 async function failQueuedPromotion(targetJobId, message, at = new Date().toISOString()) {
   await mutateAnyJob(targetJobId, (latest) => {
     if (["complete", "failed", "cancelled"].includes(String(latest.status || ""))) return latest;
@@ -488,29 +477,14 @@ async function promoteQueuedJobsAfterCleanup() {
           });
         });
       },
-      spawnWorker: async (job) => spawnDetachedWorker(job.id),
+      spawnWorker: async (job) => spawnOracleWorker(WORKER_SCRIPT_PATH, job.id),
       persistWorker: async (job, spawnedWorker) => {
-        await mutateAnyJob(job.id, (latest) => {
-          if (hasDurableWorkerHandoff(latest)) {
-            return {
-              ...latest,
-              workerPid: latest.workerPid || spawnedWorker.pid,
-              workerNonce: latest.workerNonce || spawnedWorker.workerNonce,
-              workerStartedAt: latest.workerStartedAt || spawnedWorker.workerStartedAt,
-            };
-          }
-          return {
-            ...latest,
-            workerPid: spawnedWorker.pid,
-            workerNonce: spawnedWorker.workerNonce,
-            workerStartedAt: spawnedWorker.workerStartedAt,
-          };
-        });
+        await mutateAnyJob(job.id, (latest) => mergeWorkerHandoff(latest, spawnedWorker));
       },
       hasDurableWorkerHandoff,
       isTerminalJob: (job) => ["complete", "failed", "cancelled"].includes(String(job.status || "")),
       failQueuedPromotion: async (job, message, at) => failQueuedPromotion(job.id, message, at),
-      terminateSpawnedWorker: (worker) => terminateWorkerPid(worker.pid, worker.workerStartedAt),
+      terminateSpawnedWorker: (worker) => terminateTrackedProcess(worker.pid, worker.startedAt, { observedAt: worker.observedAt }),
       cleanupAfterFailure: async ({ job, at, spawnedWorker }) => {
         if (spawnedWorker) {
           let cleanupWarnings = [];
@@ -2685,22 +2659,40 @@ function installSignalHandlers(job) {
 }
 
 async function run() {
+  const nonce = process.argv[3];
+  let claimed = false;
+  // Check for cancellation and publish ownership in the same locked write as the first
+  // worker transition. A failed write cannot start browser work or run worker teardown.
+  currentJob = await mutateJob((job) => {
+    if (job.phase !== "submitted" || job.cancelRequestedAt ||
+      (job.workerPid !== undefined && job.workerPid !== process.pid) ||
+      (nonce && job.workerNonce && nonce !== job.workerNonce)) return job;
+    const at = new Date().toISOString();
+    const withOwner = mergeWorkerHandoff(job, {
+      pid: process.pid,
+      nonce,
+      startedAt: job.workerStartedAtUtc ?? readProcessStartedAt(process.pid),
+      legacyStartedAt: job.workerStartedAt ?? readLegacyProcessStartedAt(process.pid),
+      observedAt: at,
+    });
+    claimed = true;
+    return transitionOracleJobPhase(withOwner, "cloning_runtime", {
+      at,
+      source: "oracle:worker",
+      message: job.config.browser.chatGptRelayEndpoint
+        ? "Preparing a job-owned relay tab without copying a browser profile."
+        : job.config.browser.chatGptManagedProfileDir ? "Preparing a job-owned tab in the managed ChatGPT browser." : "Cloning the auth seed profile into the isolated runtime.",
+      // Nothing reaches the provider before clickSend records "attempted".
+      patch: { heartbeatAt: at, promptSendState: "not_sent" },
+    });
+  });
+  if (!claimed) return;
+  installSignalHandlers(currentJob);
   await ensurePrivateDir(jobDir);
   await ensurePrivateDir(`${jobDir}/logs`);
-  currentJob = await readJob();
-  installSignalHandlers(currentJob);
 
   try {
     await log(`Starting oracle worker for job ${currentJob.id}`);
-    currentJob = await mutateJob((job) => transitionOracleJobPhase(job, "cloning_runtime", {
-      at: new Date().toISOString(),
-      source: "oracle:worker",
-      message: currentJob.config.browser.chatGptRelayEndpoint
-        ? "Preparing a job-owned relay tab without copying a browser profile."
-        : currentJob.config.browser.chatGptManagedProfileDir ? "Preparing a job-owned tab in the managed ChatGPT browser." : "Cloning the auth seed profile into the isolated runtime.",
-      // Nothing reaches the provider before clickSend records "attempted".
-      patch: { heartbeatAt: new Date().toISOString(), promptSendState: "not_sent" },
-    }));
     // A job queued before an agent-browser downgrade must not drive an unsupported driver; nothing is sent yet.
     await assertAgentBrowserVersionSupported(AGENT_BROWSER_BIN).catch((error) => {
       throw new OracleWorkerError("agent_browser_unsupported", error instanceof Error ? error.message : String(error));
@@ -2906,6 +2898,8 @@ async function runRecollection() {
     } else if (explicit && (explicit.responseIndex !== binding.responseIndex || explicit.messageId !== binding.messageId)) throw new Error("Recollection cannot replace an existing turn binding.");
     if (!binding.conversationId || conversationIdFromUrl(currentJob.chatUrl) !== binding.conversationId) throw new Error("Recollection requires the job's exact saved conversation URL.");
     const priorWorker = { runtimeSessionName: currentJob.runtimeSessionName, workerPid: currentJob.workerPid, workerStartedAt: currentJob.workerStartedAt,
+      workerNonce: currentJob.workerNonce, workerStartedAtUtc: currentJob.workerStartedAtUtc,
+      workerObservedAt: currentJob.workerObservedAt ?? (currentJob.workerPid ? currentJob.heartbeatAt : undefined),
       cleanupPending: currentJob.cleanupPending, cleanupWarnings: currentJob.cleanupWarnings,
       cleanupAttemptCount: currentJob.cleanupAttemptCount, cleanupRetryAt: currentJob.cleanupRetryAt };
     // Checked after the request is validated and before any lease or job mutation, so an unsupported
@@ -2926,7 +2920,8 @@ async function runRecollection() {
       // this live worker as a stale terminal-cleanup worker mid-collection (observed live).
       // The predecessor's provenance is persisted, not held in memory, so a killed worker loses nothing.
       await mutateJob((job) => ({ ...job, runtimeSessionName: `oracle-${randomUUID()}`, recollectionPriorWorker: priorWorker,
-        workerPid: process.pid, workerStartedAt: readProcessStartedAt(process.pid), cleanupPending: true, heartbeatAt: at, lastCleanupAt: undefined }));
+        workerPid: process.pid, workerNonce: undefined, workerStartedAt: readLegacyProcessStartedAt(process.pid),
+        workerStartedAtUtc: readProcessStartedAt(process.pid), workerObservedAt: at, cleanupPending: true, heartbeatAt: at, lastCleanupAt: undefined }));
       acquired = true;
     });
     // After a clean teardown the predecessor's identity returns; after a warning the fresh
