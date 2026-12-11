@@ -5,7 +5,7 @@
 // Invariants/Assumptions: Queued jobs have durable ids/archive paths, and callers provide side-effect callbacks that preserve atomic job updates.
 
 import { existsSync } from "node:fs";
-import { isTrackedProcessAlive } from "./process-helpers.mjs";
+import { trackedProcessState } from "./process-helpers.mjs";
 
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleAdmissionBlockingJobLike} OracleAdmissionBlockingJobLike */
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleConversationLeaseMetadataLike} OracleConversationLeaseMetadataLike */
@@ -51,23 +51,23 @@ export function hasDurableWorkerHandoff(job) {
 
 /**
  * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
+ * @param {typeof trackedProcessState} [readState]
  * @returns {boolean}
  */
-export function hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
+export function hasAdmissionBlockingWorker(job, readState = trackedProcessState) {
   if (!job?.workerPid) return false;
-  return isTrackedProcessAliveFn(job.workerPid, job.workerStartedAt);
+  return readState(job.workerPid, job.workerStartedAt) !== "dead";
 }
 
 /**
  * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
+ * @param {typeof trackedProcessState} [readState]
  * @returns {boolean}
  */
-export function jobBlocksAdmission(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
+export function jobBlocksAdmission(job, readState = trackedProcessState) {
   return ["preparing", "submitted", "waiting"].includes(String(job?.status || "")) ||
     job?.cleanupPending === true ||
-    hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn);
+    hasAdmissionBlockingWorker(job, readState);
 }
 
 /**
@@ -153,9 +153,7 @@ export async function runQueuedJobPromotionPass(options) {
         await options.onDurableHandoff?.(queuedJob, latest);
         continue;
       }
-      if (spawnedWorker) {
-        await options.terminateSpawnedWorker(spawnedWorker).catch(() => undefined);
-      }
+      if (spawnedWorker && !await options.terminateSpawnedWorker(spawnedWorker)) break;
       if (latest && !options.isTerminalJob(latest)) {
         await options.failQueuedPromotion(latest, message, promotedAt);
       }

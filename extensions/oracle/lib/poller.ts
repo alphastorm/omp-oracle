@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildOracleStatusText, buildOracleWakeupBatchNotificationContent, buildOracleWakeupNotificationContent, type OracleReadinessStatus } from "../shared/job-observability-helpers.mjs";
-import { isProcessAlive, primeProcessStartedAt, readProcessStartedAt } from "../shared/process-helpers.mjs";
+import { isProcessAlive, primeProcessStartedAt, readProcessStartedAt, trackedProcessState } from "../shared/process-helpers.mjs";
 import { parseTimestamp } from "../shared/time-helpers.mjs";
 import { isLockTimeoutError, listLeaseMetadata, releaseLease, withGlobalReconcileLock, writeLeaseMetadata } from "./locks.js";
 import {
@@ -127,9 +127,8 @@ async function collectLiveWakeupTargetLeases(now = Date.now()): Promise<Array<Or
   await primeProcessStartedAt(leases.map((lease) => lease.processPid));
   const liveTargets: Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }> = [];
   for (const lease of leases) {
-    // A pid whose start time is unreadable or differs from the lease's now belongs to another process.
-    const currentStartedAt = readProcessStartedAt(lease.processPid);
-    if (!currentStartedAt || (lease.processStartedAt && currentStartedAt !== lease.processStartedAt)) {
+    // An inconclusive probe does not displace a live session's lease before its TTL.
+    if (trackedProcessState(lease.processPid, lease.processStartedAt) === "dead") {
       await releaseLease(WAKEUP_TARGET_LEASE_KIND, lease.leaseKey).catch(() => undefined);
       continue;
     }

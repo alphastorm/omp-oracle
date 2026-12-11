@@ -510,9 +510,7 @@ async function promoteQueuedJobsAfterCleanup() {
       hasDurableWorkerHandoff,
       isTerminalJob: (job) => ["complete", "failed", "cancelled"].includes(String(job.status || "")),
       failQueuedPromotion: async (job, message, at) => failQueuedPromotion(job.id, message, at),
-      terminateSpawnedWorker: async (spawnedWorker) => {
-        await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.workerStartedAt);
-      },
+      terminateSpawnedWorker: (worker) => terminateWorkerPid(worker.pid, worker.workerStartedAt),
       cleanupAfterFailure: async ({ job, at, spawnedWorker }) => {
         if (spawnedWorker) {
           let cleanupWarnings = [];

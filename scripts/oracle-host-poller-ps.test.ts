@@ -22,9 +22,10 @@ test("scans and poller footer/readiness ticks never synchronously read process t
   // These modules capture env and built-in bindings at load time, so static imports cannot isolate this test.
   const poller = await import("../extensions/oracle/lib/poller.ts");
   const jobs = await import("../extensions/oracle/lib/jobs.ts");
+  const runtime = await import("../extensions/oracle/lib/runtime.ts");
   const { writeLeaseMetadata, listLeaseMetadata } = await import("../extensions/oracle/lib/locks.ts");
   const { DEFAULT_CONFIG } = await import("../extensions/oracle/lib/config.ts");
-  const { createPiHarness, createPollerCtx, createPersistedSessionManager, createJobForTest } = await import("./oracle-sanity-support.ts");
+  const { completeJob, createPiHarness, createPollerCtx, createPersistedSessionManager, createJobForTest } = await import("./oracle-sanity-support.ts");
   const children = [spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] }),
     spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] })];
   t.after(async () => {
@@ -45,7 +46,9 @@ test("scans and poller footer/readiness ticks never synchronously read process t
   const pi = createPiHarness();
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
   const id = await createJobForTest(DEFAULT_CONFIG, root, sessionFile);
-  const startedAt = children.map((child) => original("ps", ["-o", "lstart=", "-p", String(child.pid)], { encoding: "utf8" }).trim());
+  const startedAt = children.map((child) => `ps-utc:${original("ps", ["-o", "lstart=", "-p", String(child.pid)], {
+    encoding: "utf8", env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+  }).trim()}`);
   await jobs.updateJob(id, (job) => ({ ...job, workerPid: children[0].pid, workerStartedAt: startedAt[0], heartbeatAt: new Date().toISOString() }));
   const leaseKey = "other-live-session";
   await writeLeaseMetadata("wakeup-target", leaseKey, { leaseKey, projectId: root, sessionId: join(root, "other.jsonl"),
@@ -71,4 +74,16 @@ test("scans and poller footer/readiness ticks never synchronously read process t
   assert.equal(ctx.ui.statuses.at(-1)?.value, "oracle: running");
   assert.equal(jobs.readJob(id)?.workerStartedAt, startedAt[0]);
   assert.equal(jobs.readJob(id)?.status, "submitted");
+
+  const heldId = await createJobForTest(DEFAULT_CONFIG, root, sessionFile);
+  await completeJob(heldId, "failed");
+  const held = await jobs.updateJob(heldId, (job) => ({
+    ...job, workerPid: children[1].pid, workerStartedAt: startedAt[1].slice("ps-utc:".length),
+  }));
+  await writeLeaseMetadata("runtime", held.runtimeId, { ...held, jobId: heldId });
+  assert.equal((await jobs.removeTerminalOracleJob(held)).removed, false, "a live PID with a legacy token still holds its job files");
+  const cappedConfig = { ...DEFAULT_CONFIG, browser: { ...DEFAULT_CONFIG.browser, maxConcurrentJobs: 1 } };
+  const attempt = await runtime.tryAcquireRuntimeLease(cappedConfig, { ...held, runtimeId: "other-runtime", jobId: id });
+  assert.equal(attempt.acquired, false, "a live PID with a legacy token still holds its admission slot");
+  assert.equal(attempt.blocker?.jobId, heldId);
 });

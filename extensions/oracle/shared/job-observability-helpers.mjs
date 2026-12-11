@@ -157,7 +157,8 @@ function formatActiveProgressLines(job, options = {}) {
 export function formatOracleCancelOutcome(job) {
   if (job.status === "cancelled") return `Cancelled oracle job ${job.id}.`;
   if (job.status === "failed") return `Oracle job ${job.id} failed during cancellation.`;
-  return `Oracle job ${job.id} finished as ${job.status} before cancellation completed.`;
+  if (job.status === "complete") return `Oracle job ${job.id} finished as ${job.status} before cancellation completed.`;
+  return `Cancellation requested for oracle job ${job.id}; the worker could not be verified stopped.`;
 }
 
 /**

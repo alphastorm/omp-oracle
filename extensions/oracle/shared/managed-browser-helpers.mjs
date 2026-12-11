@@ -11,7 +11,7 @@ import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertSafeBrowserLaunchArg, resolvePathThroughExistingAncestorsSync, sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-helpers.mjs";
-import { isProcessAlive, readProcessStartedAt, resolveNodeExecutable } from "./process-helpers.mjs";
+import { isProcessAlive, readProcessStartedAtMillis, resolveNodeExecutable } from "./process-helpers.mjs";
 import { readCdpBrowserUrl } from "./relay-browser-helpers.mjs";
 import { getStateLocksDir, hashOracleStateKey, listStateLeaseMetadata, releaseStateLease, withStateLock, writeStateLeaseMetadata } from "./state-coordination-helpers.mjs";
 
@@ -132,7 +132,7 @@ export function managedProfileHolderPid(profileDir) {
   const pid = Number(target.slice(separator + 1));
   if (separator <= 0 || target.slice(0, separator) !== hostname() || !Number.isInteger(pid) || !isProcessAlive(pid)) return undefined;
   // Chrome links the lock within a second of starting; a process that started later reused a dead holder's pid.
-  const startedAtMs = Date.parse(readProcessStartedAt(pid) ?? "");
+  const startedAtMs = readProcessStartedAtMillis(pid);
   if (Number.isFinite(startedAtMs) && startedAtMs > lstatSync(lockPath).mtimeMs + 2_000) return undefined;
   return pid;
 }

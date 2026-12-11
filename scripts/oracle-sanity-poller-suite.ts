@@ -28,6 +28,7 @@ import { promoteQueuedJobsWithinAdmissionLock } from "../extensions/oracle/lib/q
 import { getProjectId, releaseRuntimeLease } from "../extensions/oracle/lib/runtime.ts";
 import { registerOracleCommands } from "../extensions/oracle/lib/commands.ts";
 import { registerOracleTools } from "../extensions/oracle/lib/tools.ts";
+import { readProcessStartedAt, waitForProcessStartedAt } from "../extensions/oracle/shared/process-helpers.mjs";
 import oracleExtension from "../extensions/oracle/index.ts";
 import {
     appendAssistantMessage, asRecord,
@@ -46,12 +47,10 @@ import {
     hashedOracleStatePath,
     isPidAlive,
     pathExists,
-    readProcessStartedAt,
     resetOracleStateDir,
     sleep,
     waitForCondition,
     waitForPidExit,
-    waitForProcessStartedAtValue
 } from "./oracle-sanity-support.ts";
 
 export async function testBusySessionDefersWakeup(config: OracleConfig): Promise<void> {
@@ -947,7 +946,7 @@ async function testWakeupTargetLeaseRenewalStaysVisibleToAdopters(config: Oracle
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "live-renew holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
+  const holderStartedAt = await waitForProcessStartedAt(holderPid);
   const wakeupTargetLeaseKey = `${getPollerSessionKey(submitterSessionFile, process.cwd())}::${holderPid}::${holderStartedAt || "unknown"}`;
   const padding = "x".repeat(256 * 1024);
   await writeLeaseMetadata("wakeup-target", wakeupTargetLeaseKey, {
@@ -1037,7 +1036,7 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveAfterClaim
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "transition holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
+  const holderStartedAt = await waitForProcessStartedAt(holderPid);
   const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
   let activatedOrigin = false;
 
@@ -1116,7 +1115,7 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveBeforePers
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "late transition holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
+  const holderStartedAt = await waitForProcessStartedAt(holderPid);
   const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
   let activatedOrigin = false;
 

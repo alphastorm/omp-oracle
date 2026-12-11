@@ -14,8 +14,8 @@ import { buildPlatformBuildCommand, buildRealExtensionCommand } from "./targets.
 
 const repoRoot = fileURLToPath(new URL("../..", import.meta.url));
 
-function runNode(args) {
-  return spawnSync(process.execPath, args, { cwd: repoRoot, encoding: "utf8" });
+function runNode(args, env = process.env) {
+  return spawnSync(process.execPath, args, { cwd: repoRoot, encoding: "utf8", env });
 }
 
 function testHelpTextIncludesTargetsAndExamples() {
@@ -173,6 +173,17 @@ function testRealSmokeExpensiveAgentPathsAreOptIn() {
   assert.match(source, /truthy\(env\("PI_ORACLE_REAL_TEST_NEGATIVE_SYMLINK"\)\)/, "negative symlink real-agent check should be opt-in");
 }
 
+function testOpenRouterIsRejectedBeforeSmokeSetup() {
+  assert(!Object.hasOwn(config.realSmoke.authEnvByProvider, "openrouter"), "platform smoke must not forward OpenRouter credentials");
+  for (const command of ["doctor", "run"]) {
+    const result = runNode(["scripts/oracle-real-smoke.mjs", command, "--mode", "source"], {
+      ...process.env, PI_ORACLE_REAL_TEST_PROVIDER: "OpenRouter", PI_ORACLE_REAL_TEST_MODEL_AGENT: "0",
+    });
+    assert.equal(result.status, 1, `${command}: expected OpenRouter rejection`);
+    assert.match(result.stderr, /OpenRouter is unsupported by omp-oracle smoke policy/);
+  }
+}
+
 testHelpTextIncludesTargetsAndExamples();
 testTargetSelection();
 testEmptySelectionsRejected();
@@ -185,4 +196,5 @@ testCleanupFailureInvariant();
 testPackageExclusion();
 testCrabboxContract();
 testRealSmokeExpensiveAgentPathsAreOptIn();
+testOpenRouterIsRejectedBeforeSmokeSetup();
 console.log("platform-smoke invariant checks passed");

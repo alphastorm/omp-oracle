@@ -12,7 +12,7 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { assertNotKnownBrowserUserDataPath, sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
 import { jobBlocksAdmission } from "../shared/job-coordination-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
-import { closeAgentBrowserSession, isTrackedProcessAlive, resolveAgentBrowserBinary } from "../shared/process-helpers.mjs";
+import { closeAgentBrowserSession, resolveAgentBrowserBinary } from "../shared/process-helpers.mjs";
 import { assertRelayReady, closeRelayTab } from "../shared/relay-browser-helpers.mjs";
 import { assertManagedBrowserAvailable, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import type { OracleConfig, OracleProvider } from "./config.js";
@@ -411,7 +411,7 @@ function activeJobExists(jobId: string): boolean {
       cleanupPending: job.cleanupPending === true,
       workerPid: typeof job.workerPid === "number" ? job.workerPid : undefined,
       workerStartedAt: typeof job.workerStartedAt === "string" ? job.workerStartedAt : undefined,
-    }, isTrackedProcessAlive);
+    });
   } catch {
     return false;
   }

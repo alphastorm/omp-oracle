@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, mkdir, writeFile, readFile, realpath, rm, stat, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { agentBrowserSpawnOptions } from "./agent-browser-env.mjs";
 import { createAgentBrowserRunner } from "../worker/agent-browser-helpers.mjs";
 
 test("driver ignores project, routing, policy and output settings; honors only trusted launch settings", async (t) => {
@@ -58,4 +59,25 @@ test("driver never receives a relative socket directory its private working dire
     "console.log(JSON.stringify({ socket: process.env.AGENT_BROWSER_SOCKET_DIR ?? null, runtime: process.env.XDG_RUNTIME_DIR ?? null }))",
   ], { env })).stdout);
   assert.deepEqual(observed, { socket: null, runtime: null });
+});
+
+test("mixed-case Windows spellings keep trusted launch settings without bypassing isolation", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "oracle-driver-case-"));
+  t.after(() => rm(home, { recursive: true, force: true }));
+  const socket = join(home, "sockets");
+  const { env } = agentBrowserSpawnOptions({
+    HOME: home, USERPROFILE: home, PI_ORACLE_STATE_DIR: join(home, "state"),
+    agent_browser_proxy: "http://proxy.test", Agent_Browser_Socket_Dir: socket,
+    Agent_Browser_Session: "foreign", agent_browser_no_webmcp: "0",
+    Xdg_Runtime_Dir: "relative-runtime",
+  });
+  assert.equal(env.agent_browser_proxy, "http://proxy.test");
+  assert.equal(env.Agent_Browser_Socket_Dir, socket);
+  assert.equal(env.Agent_Browser_Session, undefined);
+  assert.equal(env.agent_browser_no_webmcp, undefined);
+  assert.equal(env.AGENT_BROWSER_NO_WEBMCP, "1");
+  assert.equal(env.Xdg_Runtime_Dir, undefined);
+  assert.equal(agentBrowserSpawnOptions({
+    HOME: home, USERPROFILE: home, PI_ORACLE_STATE_DIR: join(home, "state"), Agent_Browser_Socket_Dir: "relative-sockets",
+  }).env.Agent_Browser_Socket_Dir, undefined);
 });

@@ -52,9 +52,23 @@ Community project; not affiliated with or endorsed by the Oh My Pi maintainers, 
 
 ## Sync record
 
+### 2026-12-11 — upstream `401583f` (`pi-oracle` 0.7.54)
+
+Merged upstream `401583f` (2026-12-11, `pi-oracle` 0.7.54) for ancestry and selectively ported fixes into the fork's runtime:
+
+- `6813868`: pinned transitive `minimatch` to `11.0.10` in pnpm's workspace overrides (Dependabot alert #10); Pi `1.9.1` still pins the affected `11.0.9`. `ea36e6d`: adopted Pi `1.9.1` and `typebox` `1.3.34` as the development baseline, keeping the fork's caret ranges, lockfile, and optional wildcard peers.
+- `a7be4a4`, `267a52f`: keep jobs and leases when a live worker's start identity is missing, malformed, or unavailable; do not signal an unverified process. `e22b067`: POSIX start tokens use UTC and the C locale; older local-time tokens cannot establish ownership of a live PID. `ae2da75`: poll PID liveness after signaling and verify identity again before `SIGKILL`. Not adopted: the Windows browser environment projection and private header config (the fork uses its narrower allowlist), the Windows cancel-marker path (the fork uses signals), and the `JobWatcher` change (the fork retains its poller for readiness and wake-ups).
+- `b9fbc91`: matched allowed `AGENT_BROWSER_*` environment names without regard to case for Windows. Did not adopt the replacement cache, denylist, or removal of the npm OS allowlist; the fork uses the driver on `PATH` and preserves its own platform and isolation policy. Left `~\` home-path expansion unchanged for a separate fix.
+- `342d5bb`: rejected OpenRouter in the smoke harness only. Kept the nine presets, tier aliases, and config paths that upstream removed. The codemode output schemas and structured results from `342d5bb` and UTF-8 preview slicing from `fbbed3e` and `6b454ae` are separate; their tool contract needs its own review and proof.
+- `e22afd3`, `b795c8e`, `e4e9a98`, `24bd8a3`, `9033cd4`, `fbb64b6`, `a50f2f4`, `d7097c9`, `48803f1`, `324bb54`, and `401583f`: did not adopt upstream fleet automation or release/version chores; the fork has its own GitHub Actions, Crabbox gates, and npm trusted publishing.
+- `b45b75e`: did not adopt upstream docs and prompt restructuring; the fork's prompts and documentation describe its own preset, archive, and browser contracts.
+- `2cb1083`: no lazy `modern-tar` import to port; the fork lists smoke archives with `tar`.
+- `aeb20bb`: no bundled driver or install metadata change; the fork uses the driver on `PATH` and already declares Windows installation.
+- `7ece5a3` and `27ee159`: did not adopt the IPC launch handshake or file-based cancel watcher; the fork retains its detached launches and signal-based shutdown.
+
 ### 2026-12-03 — upstream `38dfc47` (`pi-oracle` 0.7.44)
 
-The latest recorded sync is upstream `38dfc47` (2026-12-03, `pi-oracle` 0.7.44), merged on 2026-12-03. Upstream replaced its runtime in 0.7.40, so this sync ports individual fixes into the fork's runtime instead of merging code:
+Upstream `38dfc47` (2026-12-03, `pi-oracle` 0.7.44), merged on 2026-12-03. Upstream replaced its runtime in 0.7.40, so this sync ported individual fixes into the fork's runtime instead of merging code:
 
 - `766fc5f`, `0fbee0d`, `577d012`, and `fbf7140` ([#107](https://github.com/fitchmultz/pi-oracle/pull/107), [#108](https://github.com/fitchmultz/pi-oracle/pull/108), [#110](https://github.com/fitchmultz/pi-oracle/pull/110), [#111](https://github.com/fitchmultz/pi-oracle/pull/111)): the runtime rewrite, reviewed and not adopted as a whole. It deletes the `lib/`, `shared/`, and `worker/` runtime the fork extends, replaces cookie-import sign-in with headed saved-state sign-in, drops Deep Research, and moves job state under `~/.pi/agent/oracle`; the relay and managed-browser transports, `/oracle-run`, the programmatic bridge, and bound-turn capture would have to be rebuilt on its driver and job model.
   - Ported from it: Git-ignore-aware directory expansion ([#54](https://github.com/alphastorm/omp-oracle/pull/54)), `.env` and keystore exclusions in any letter case ([#55](https://github.com/alphastorm/omp-oracle/pull/55)), Grok's 150 MB archive ceiling ([#56](https://github.com/alphastorm/omp-oracle/pull/56)), archiving the target of a named symlink ([#64](https://github.com/alphastorm/omp-oracle/pull/64)), and removing the archive of a job that ends before upload ([#63](https://github.com/alphastorm/omp-oracle/pull/63)).

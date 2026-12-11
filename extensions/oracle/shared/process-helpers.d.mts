@@ -50,15 +50,17 @@ export declare function closeAgentBrowserSession(
 export declare function killProcessTree(child: ChildProcess): void;
 export declare function killProcess(child: ChildProcess): void;
 export declare function runCommand(command: string, args: string[], options?: OracleRunCommandOptions): Promise<OracleRunCommandResult>;
+export type TrackedProcessState = "alive" | "dead" | "unknown";
 export declare function readProcessStartedAt(pid: number | undefined): string | undefined;
+export declare function readProcessStartedAtMillis(pid: number | undefined): number;
 export declare function readProcessStartedAtFresh(pid: number | undefined): string | undefined;
 export declare function primeProcessStartedAt(pids: Iterable<number | undefined>): Promise<void>;
 export declare function isProcessAlive(pid: number | undefined): boolean;
-export declare function isTrackedProcessAlive(pid: number | undefined, startedAt?: string): boolean;
+export declare function trackedProcessState(pid: number | undefined, startedAt?: unknown, fresh?: boolean): TrackedProcessState;
 export declare function waitForProcessStartedAt(pid: number | undefined, timeoutMs?: number): Promise<string | undefined>;
 export declare function terminateTrackedProcess(
   pid: number | undefined,
-  startedAt?: string,
+  startedAt?: unknown,
   options?: OracleTrackedProcessOptions,
 ): Promise<boolean>;
 export declare function spawnDetachedNodeProcess(scriptPath: string, args?: string[]): Promise<OracleDetachedProcessHandle>;

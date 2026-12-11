@@ -25,6 +25,7 @@ test("idle polls release dead sessions' targets and read no process table until 
   const { listLeaseMetadata, writeLeaseMetadata } = await import("../extensions/oracle/lib/locks.ts");
   const { DEFAULT_CONFIG } = await import("../extensions/oracle/lib/config.ts");
   const { getProjectId } = await import("../extensions/oracle/lib/runtime.ts");
+  const { readProcessStartedAt } = await import("../extensions/oracle/shared/process-helpers.mjs");
   const { createPiHarness, createPollerCtx, createPersistedSessionManager, createTerminalJob } = await import("./oracle-sanity-support.ts");
   const other = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
   t.after(async () => {
@@ -44,7 +45,8 @@ test("idle polls release dead sessions' targets and read no process table until 
 
   // Another live session of this project holds a wake-up target; the first scan learns this host's own identity.
   const projectId = getProjectId(root);
-  const otherStartedAt = childProcess.execFileSync("ps", ["-o", "lstart=", "-p", String(other.pid)], { encoding: "utf8" }).trim();
+  const otherStartedAt = readProcessStartedAt(other.pid);
+  assert.ok(otherStartedAt);
   await writeLeaseMetadata("wakeup-target", "other-live-session", { leaseKey: "other-live-session", projectId, sessionId: otherSessionFile,
     processPid: other.pid, processStartedAt: otherStartedAt, updatedAt: new Date().toISOString() });
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");

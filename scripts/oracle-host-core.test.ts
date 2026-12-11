@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, watch } from "node:fs";
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import fsPromises, { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
@@ -393,14 +394,18 @@ process.stdin.on("end", () => {
       subtest.after(reset);
       const holder = await acquireLock(kind, "global", { processPid: process.pid, owner: "fixture" });
       const controller = new AbortController();
-      const contender = `.tmp-${basename(holder.path)}.`;
-      // Observe an actual acquisition attempt, not a timer that might fire before the archive finishes.
+      // Observe the failed atomic rename itself; fs.watch can miss short-lived contender directories.
       let entered!: () => void;
       const waiting = new Promise<void>((resolve) => { entered = resolve; });
-      const watcher = watch(dirname(holder.path), { persistent: false }, (_event, name) => {
-        // macOS can deliver the holder's own creation event after the watch starts.
-        if (name?.startsWith(contender) && (kind !== "admission" || existsSync(ready))) entered();
+      const rename = fsPromises.rename;
+      const contender = subtest.mock.method(fsPromises, "rename", async (...args: Parameters<typeof rename>) => {
+        try { await rename(...args); }
+        catch (error) {
+          if (args[1] === holder.path) entered();
+          throw error;
+        }
       });
+      syncBuiltinESMExports();
       const result = submit(controller.signal);
       try {
         assert.equal(await Promise.race([waiting.then(() => "waiting"), sleep(1_800, "not waiting", { ref: false })]), "waiting");
@@ -411,9 +416,13 @@ process.stdin.on("end", () => {
         assert.equal(existsSync(ready), kind === "admission");
         assert.equal(JSON.parse(await readFile(join(holder.path, "metadata.json"), "utf8")).owner, "fixture");
       } finally {
-        watcher.close();
-        await releaseLock(holder);
-        await result;
+        controller.abort();
+        try { await result; }
+        finally {
+          contender.mock.restore();
+          syncBuiltinESMExports();
+          await releaseLock(holder);
+        }
       }
     });
   }
