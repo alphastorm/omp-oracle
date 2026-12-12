@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess, { spawn } from "node:child_process";
 import { once } from "node:events";
+import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import test from "node:test";
 
@@ -8,6 +9,7 @@ import test from "node:test";
 let synchronousReads = 0;
 let replacement;
 const originalExecFileSync = childProcess.execFileSync;
+const originalReadFileSync = fs.readFileSync;
 childProcess.execFileSync = function (file, args, ...rest) {
   if (file === "ps" || file === "powershell.exe") {
     synchronousReads += 1;
@@ -15,20 +17,33 @@ childProcess.execFileSync = function (file, args, ...rest) {
   }
   return Reflect.apply(originalExecFileSync, this, [file, args, ...rest]);
 };
+fs.readFileSync = function (file, ...rest) {
+  const pid = typeof file === "string" ? /^\/proc\/(\d+)\/stat$/.exec(file)?.[1] : undefined;
+  if (!pid) return Reflect.apply(originalReadFileSync, this, [file, ...rest]);
+  synchronousReads += 1;
+  if (!replacement || pid !== String(replacement.pid)) return Reflect.apply(originalReadFileSync, this, [file, ...rest]);
+  if (!replacement.value) throw Object.assign(new Error("injected procfs failure"), { code: "EIO" });
+  const original = originalReadFileSync(file, "utf8");
+  const offset = original.lastIndexOf(") ") + 2;
+  const fields = original.slice(offset).split(" ");
+  fields[19] = String(BigInt(fields[19]) + 1n);
+  return original.slice(0, offset) + fields.join(" ");
+};
 syncBuiltinESMExports();
 const helpers = await import("./process-helpers.mjs");
 
 test("process start identities are cached, batch-primed, and fresh before signals", async (t) => {
-  t.after(() => { childProcess.execFileSync = originalExecFileSync; syncBuiltinESMExports(); });
-  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
-  await once(child, "spawn");
+  t.after(() => { childProcess.execFileSync = originalExecFileSync; fs.readFileSync = originalReadFileSync; syncBuiltinESMExports(); });
+  const child = spawn(process.execPath, ["-e", "process.title = 'proc) name\\n'; process.stdin.resume(); process.send('ready')"],
+    { stdio: ["pipe", "ignore", "ignore", "ipc"] });
   t.after(async () => {
     if (child.exitCode === null && child.signalCode === null) { const exited = once(child, "exit"); child.kill(); await exited; }
   });
+  await once(child, "message");
   const pid = child.pid;
   let startedAt;
 
-  await t.test("repeated live reads do not synchronously invoke ps twice", () => {
+  await t.test("repeated live reads do not synchronously probe twice", () => {
     synchronousReads = 0;
     startedAt = helpers.readProcessStartedAt(pid);
     assert.ok(startedAt);
@@ -54,15 +69,30 @@ test("process start identities are cached, batch-primed, and fresh before signal
       process.env.TZ = "Asia/Tokyo";
       assert.equal(helpers.readProcessStartedAtFresh(pid), startedAt);
       assert.equal(synchronousReads, 1, "fresh reads bypass the cache");
-      const utcStart = originalExecFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-        encoding: "utf8", env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
-      }).trim();
-      assert.equal(helpers.readProcessStartedAtMillis(pid), Date.parse(`${utcStart} UTC`));
+      if (process.platform === "darwin") {
+        const utcStart = originalExecFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+          encoding: "utf8", env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+        }).trim();
+        assert.equal(startedAt, `ps-utc:${utcStart}`);
+      }
     } finally {
       if (originalTZ === undefined) delete process.env.TZ;
       else process.env.TZ = originalTZ;
       clock.mock.restore();
     }
+  });
+
+  await t.test("Linux compares kernel ticks only within a shared namespace view", { skip: process.platform !== "linux" }, async () => {
+    const boot = originalReadFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    const stat = originalReadFileSync(`/proc/${pid}/stat`, "utf8");
+    const ticks = /^\d+ \([\s\S]*\) (?:[^ ]+ ){19}(\d+) /.exec(stat)?.[1];
+    const pidScope = /\d+/.exec(fs.readlinkSync("/proc/self/ns/pid"))?.[0];
+    const timeScope = /\d+/.exec(fs.readlinkSync("/proc/self/ns/time"))?.[0];
+    assert.ok(ticks && pidScope && timeScope);
+    assert.equal(startedAt, `procfs:${boot}:${pidScope}:${timeScope}:${ticks}`);
+    const differentView = `procfs:${boot}:${pidScope}:${BigInt(timeScope) + 1n}:${BigInt(ticks) + 1n}`;
+    assert.equal(helpers.trackedProcessState(pid, differentView, true), "unknown");
+    assert.equal(await helpers.terminateTrackedProcess(pid, differentView), false);
   });
 
   await t.test("cached identities cannot authorize a signal to a reused pid", { skip: process.platform === "win32" }, async () => {
@@ -92,7 +122,7 @@ test("process start identities are cached, batch-primed, and fresh before signal
       assert.equal(helpers.trackedProcessState(pid, startedAt, true), "unknown");
       assert.equal(await helpers.terminateTrackedProcess(pid, startedAt), false);
       replacement = undefined;
-      for (const token of [undefined, 17, "ps-utc:invalid", startedAt.slice("ps-utc:".length)]) {
+      for (const token of [undefined, 17, "ps-utc:invalid", helpers.readLegacyProcessStartedAt(pid)]) {
         assert.equal(helpers.trackedProcessState(pid, token), "unknown");
         assert.equal(await helpers.terminateTrackedProcess(pid, token), false);
       }

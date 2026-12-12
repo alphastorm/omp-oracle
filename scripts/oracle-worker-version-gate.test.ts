@@ -49,7 +49,7 @@ test("an unsupported agent-browser fails before browser commands and cleanup saf
   assert.equal(promoted.errorCode, "agent_browser_unsupported");
   assert.equal(promoted.promptSendState, "not_sent");
   assert.ok(promoted.workerPid);
-  assert.match(promoted.workerStartedAtUtc ?? "", /^ps-utc:/);
+  assert.match(promoted.workerIdentity?.startedAt ?? "", process.platform === "linux" ? /^procfs:/ : /^ps-utc:/);
   assert.ok(promoted.workerStartedAt && !promoted.workerStartedAt.startsWith("ps-utc:"));
   assert.equal(promoted.cleanupPending, false);
   await assert.rejects(access(promoted.archivePath), { code: "ENOENT" });

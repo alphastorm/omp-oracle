@@ -1270,7 +1270,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               },
             };
           }
-          if (spawnedWorker && !await terminateTrackedProcess(spawnedWorker.pid, spawnedWorker.startedAt, { observedAt: spawnedWorker.observedAt })) {
+          if (spawnedWorker && !await terminateTrackedProcess(spawnedWorker.pid, spawnedWorker.startedAt)) {
             return buildOracleToolErrorResult("oracle_submit", effective, params, { job: latest ?? job });
           }
           if (job && (!latest || !isTerminalOracleJob(latest))) {

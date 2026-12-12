@@ -10,6 +10,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import {
+  boundWorkerIdentity,
   buildConversationLeaseMetadata,
   buildRuntimeLeaseMetadata,
   compareQueuedOracleJobs,
@@ -484,7 +485,7 @@ async function promoteQueuedJobsAfterCleanup() {
       hasDurableWorkerHandoff,
       isTerminalJob: (job) => ["complete", "failed", "cancelled"].includes(String(job.status || "")),
       failQueuedPromotion: async (job, message, at) => failQueuedPromotion(job.id, message, at),
-      terminateSpawnedWorker: (worker) => terminateTrackedProcess(worker.pid, worker.startedAt, { observedAt: worker.observedAt }),
+      terminateSpawnedWorker: (worker) => terminateTrackedProcess(worker.pid, worker.startedAt),
       cleanupAfterFailure: async ({ job, at, spawnedWorker }) => {
         if (spawnedWorker) {
           let cleanupWarnings = [];
@@ -2664,16 +2665,16 @@ async function run() {
   // Check for cancellation and publish ownership in the same locked write as the first
   // worker transition. A failed write cannot start browser work or run worker teardown.
   currentJob = await mutateJob((job) => {
+    const owner = boundWorkerIdentity(job);
     if (job.phase !== "submitted" || job.cancelRequestedAt ||
       (job.workerPid !== undefined && job.workerPid !== process.pid) ||
-      (nonce && job.workerNonce && nonce !== job.workerNonce)) return job;
+      (nonce && owner?.nonce && nonce !== owner.nonce)) return job;
     const at = new Date().toISOString();
     const withOwner = mergeWorkerHandoff(job, {
       pid: process.pid,
       nonce,
-      startedAt: job.workerStartedAtUtc ?? readProcessStartedAt(process.pid),
-      legacyStartedAt: job.workerStartedAt ?? readLegacyProcessStartedAt(process.pid),
-      observedAt: at,
+      startedAt: owner?.startedAt ?? readProcessStartedAt(process.pid),
+      legacyStartedAt: owner?.legacyStartedAt ?? readLegacyProcessStartedAt(process.pid),
     });
     claimed = true;
     return transitionOracleJobPhase(withOwner, "cloning_runtime", {
@@ -2898,8 +2899,7 @@ async function runRecollection() {
     } else if (explicit && (explicit.responseIndex !== binding.responseIndex || explicit.messageId !== binding.messageId)) throw new Error("Recollection cannot replace an existing turn binding.");
     if (!binding.conversationId || conversationIdFromUrl(currentJob.chatUrl) !== binding.conversationId) throw new Error("Recollection requires the job's exact saved conversation URL.");
     const priorWorker = { runtimeSessionName: currentJob.runtimeSessionName, workerPid: currentJob.workerPid, workerStartedAt: currentJob.workerStartedAt,
-      workerNonce: currentJob.workerNonce, workerStartedAtUtc: currentJob.workerStartedAtUtc,
-      workerObservedAt: currentJob.workerObservedAt ?? (currentJob.workerPid ? currentJob.heartbeatAt : undefined),
+      workerIdentity: boundWorkerIdentity(currentJob),
       cleanupPending: currentJob.cleanupPending, cleanupWarnings: currentJob.cleanupWarnings,
       cleanupAttemptCount: currentJob.cleanupAttemptCount, cleanupRetryAt: currentJob.cleanupRetryAt };
     // Checked after the request is validated and before any lease or job mutation, so an unsupported
@@ -2919,9 +2919,15 @@ async function runRecollection() {
       // Retire the stale cleanup timestamp and heartbeat throughout, or an extension poller kills
       // this live worker as a stale terminal-cleanup worker mid-collection (observed live).
       // The predecessor's provenance is persisted, not held in memory, so a killed worker loses nothing.
-      await mutateJob((job) => ({ ...job, runtimeSessionName: `oracle-${randomUUID()}`, recollectionPriorWorker: priorWorker,
-        workerPid: process.pid, workerNonce: undefined, workerStartedAt: readLegacyProcessStartedAt(process.pid),
-        workerStartedAtUtc: readProcessStartedAt(process.pid), workerObservedAt: at, cleanupPending: true, heartbeatAt: at, lastCleanupAt: undefined }));
+      await mutateJob((job) => ({
+        ...job,
+        ...mergeWorkerHandoff({ runtimeSessionName: `oracle-${randomUUID()}` }, {
+          pid: process.pid,
+          startedAt: readProcessStartedAt(process.pid),
+          legacyStartedAt: readLegacyProcessStartedAt(process.pid),
+        }),
+        recollectionPriorWorker: priorWorker, cleanupPending: true, heartbeatAt: at, lastCleanupAt: undefined,
+      }));
       acquired = true;
     });
     // After a clean teardown the predecessor's identity returns; after a warning the fresh
@@ -2939,7 +2945,8 @@ async function runRecollection() {
             message: `Recollection cleanup completed with ${warnings.length} warning(s).` });
         }
         const { recollectionPriorWorker, ...rest } = job;
-        return { ...rest, ...prior, cleanupPending: prior.cleanupPending === true,
+        return { ...rest, ...prior, workerPid: prior.workerPid, workerStartedAt: prior.workerStartedAt, workerIdentity: prior.workerIdentity,
+          cleanupPending: prior.cleanupPending === true,
           cleanupWarnings: prior.cleanupWarnings?.length ? [...new Set(prior.cleanupWarnings)] : undefined, lastCleanupAt };
       });
     };

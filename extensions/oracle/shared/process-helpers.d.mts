@@ -3,14 +3,12 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 export interface OracleTrackedProcessOptions {
   termGraceMs?: number;
   killGraceMs?: number;
-  observedAt?: string;
 }
 
 export interface OracleDetachedProcessHandle {
   pid: number;
   startedAt?: string;
   legacyStartedAt?: string;
-  observedAt: string;
 }
 
 export interface OracleRunCommandOptions extends SpawnOptions {
@@ -56,11 +54,10 @@ export declare function runCommand(command: string, args: string[], options?: Or
 export type TrackedProcessState = "alive" | "dead" | "unknown";
 export declare function readProcessStartedAt(pid: number | undefined): string | undefined;
 export declare function readLegacyProcessStartedAt(pid: number | undefined): string | undefined;
-export declare function readProcessStartedAtMillis(pid: number | undefined): number;
 export declare function readProcessStartedAtFresh(pid: number | undefined): string | undefined;
 export declare function primeProcessStartedAt(pids: Iterable<number | undefined>): Promise<void>;
 export declare function isProcessAlive(pid: number | undefined): boolean;
-export declare function trackedProcessState(pid: number | undefined, startedAt?: unknown, fresh?: boolean, observedAt?: string): TrackedProcessState;
+export declare function trackedProcessState(pid: number | undefined, startedAt?: unknown, fresh?: boolean): TrackedProcessState;
 export declare function waitForProcessStartedAt(pid: number | undefined, timeoutMs?: number): Promise<string | undefined>;
 export declare function terminateTrackedProcess(
   pid: number | undefined,

@@ -120,7 +120,7 @@ export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueue
     hasDurableWorkerHandoff,
     isTerminalJob: isTerminalOracleJob,
     failQueuedPromotion,
-    terminateSpawnedWorker: (worker) => terminateTrackedProcess(worker.pid, worker.startedAt, { observedAt: worker.observedAt }),
+    terminateSpawnedWorker: (worker) => terminateTrackedProcess(worker.pid, worker.startedAt),
     cleanupAfterFailure: async ({ job, at, spawnedWorker, runtimeLeaseAcquired, conversationLeaseAcquired }) => {
       const cleanupReport = await cleanupRuntimeArtifacts({
         runtimeId: runtimeLeaseAcquired ? job.runtimeId : undefined,

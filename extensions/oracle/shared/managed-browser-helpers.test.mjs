@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
-import { chmod, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { chmod, lutimes, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
@@ -161,7 +161,10 @@ test("a job that attaches while the idle keeper waits for the profile lock keeps
 test("a profile held without a DevTools endpoint blocks attach and readiness instead of launching", { skip: process.platform === "win32" }, async (t) => {
   const { profileDir, stateDir, executablePath } = await fixture(t);
   // A live local process holds the profile lock and no endpoint exists: Chrome opened without port 0.
-  symlinkSync(`${hostname()}-${process.pid}`, join(profileDir, "SingletonLock"));
+  const lock = join(profileDir, "SingletonLock");
+  symlinkSync(`${hostname()}-${process.pid}`, lock);
+  // A clock step can put the symlink's mtime before the reported start of its still-live owner.
+  await lutimes(lock, 1, 1);
   await assert.rejects(acquireManagedBrowser({ stateDir, profileDir, executablePath, owner: "job:a" }), /open in a Chrome without Oracle's DevTools endpoint/);
   await assert.rejects(assertManagedBrowserAvailable(stateDir, profileDir), /open in a Chrome without Oracle's DevTools endpoint/);
   assert.equal(launchCount(profileDir), 0, "a launch would open a window in the holder's browser");

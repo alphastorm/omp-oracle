@@ -56,22 +56,43 @@ export async function spawnOracleWorker(workerPath, jobId) {
 }
 
 /**
+ * Older recollectors spread the record before replacing these three owner fields.
+ * Match the session name too: PID and a second-resolution legacy token can collide.
+ * @param {OracleWorkerIdentity & { runtimeSessionName?: string }} job
+ */
+export function boundWorkerIdentity(job) {
+  const identity = job.workerIdentity;
+  if (job.workerPid !== undefined && identity?.pid === job.workerPid &&
+    identity.legacyStartedAt === job.workerStartedAt &&
+    identity.runtimeSessionName === job.runtimeSessionName) return identity;
+}
+
+/**
  * A worker can publish its identity before the launcher observes it. Retain that identity
  * when the launcher could not read the process table, and never overwrite another owner.
- * @template {OracleWorkerIdentity} TJob
+ * @template {OracleWorkerIdentity & { runtimeSessionName: string }} TJob
  * @param {TJob} job
  * @param {OracleSpawnedWorker} worker
  * @returns {TJob & OracleWorkerIdentity}
  */
 export function mergeWorkerHandoff(job, worker) {
-  if (job.workerPid !== undefined && job.workerPid !== worker.pid) throw new Error("Another worker already owns the oracle job");
+  const existing = boundWorkerIdentity(job);
+  if ((job.workerPid !== undefined && job.workerPid !== worker.pid) ||
+    (existing?.nonce && worker.nonce && existing.nonce !== worker.nonce)) {
+    throw new Error("Another worker already owns the oracle job");
+  }
+  const legacyStartedAt = (job.workerPid === worker.pid ? job.workerStartedAt : undefined) ?? worker.legacyStartedAt;
   return {
     ...job,
     workerPid: worker.pid,
-    workerNonce: job.workerNonce ?? worker.nonce,
-    workerStartedAt: worker.legacyStartedAt ?? job.workerStartedAt,
-    workerStartedAtUtc: job.workerStartedAtUtc ?? worker.startedAt,
-    workerObservedAt: job.workerObservedAt ?? worker.observedAt,
+    workerStartedAt: legacyStartedAt,
+    workerIdentity: {
+      pid: worker.pid,
+      legacyStartedAt,
+      runtimeSessionName: job.runtimeSessionName,
+      startedAt: existing?.startedAt ?? worker.startedAt,
+      nonce: existing?.nonce ?? worker.nonce,
+    },
   };
 }
 
@@ -81,7 +102,7 @@ export function mergeWorkerHandoff(job, worker) {
  * @param {OracleAdmissionBlockingJobLike} job
  */
 function workerMayHaveStarted(job) {
-  return Boolean(job.workerObservedAt || job.workerStartedAt || job.workerStartedAtUtc ||
+  return Boolean(job.workerStartedAt ||
     (Array.isArray(job.lifecycleEvents) && job.lifecycleEvents.some((event) => event?.source === "oracle:worker")));
 }
 
@@ -92,15 +113,13 @@ function workerMayHaveStarted(job) {
  */
 export function jobWorkerState(job, readState = trackedProcessState) {
   if (job.workerPid === undefined) return workerMayHaveStarted(job) ? "unknown" : "dead";
-  return readState(job.workerPid, job.workerStartedAtUtc ?? job.workerStartedAt, false, job.workerObservedAt ?? job.heartbeatAt);
+  return readState(job.workerPid, boundWorkerIdentity(job)?.startedAt);
 }
 
 /** @param {OracleAdmissionBlockingJobLike} job @returns {Promise<boolean>} */
 export async function terminateJobWorker(job) {
   if (job.workerPid === undefined) return !workerMayHaveStarted(job);
-  return terminateTrackedProcess(job.workerPid, job.workerStartedAtUtc ?? job.workerStartedAt, {
-    observedAt: job.workerObservedAt ?? job.heartbeatAt,
-  });
+  return terminateTrackedProcess(job.workerPid, boundWorkerIdentity(job)?.startedAt);
 }
 
 /**

@@ -6,12 +6,12 @@
 
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertSafeBrowserLaunchArg, resolvePathThroughExistingAncestorsSync, sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-helpers.mjs";
-import { isProcessAlive, readProcessStartedAtMillis, resolveNodeExecutable } from "./process-helpers.mjs";
+import { isProcessAlive, resolveNodeExecutable } from "./process-helpers.mjs";
 import { readCdpBrowserUrl } from "./relay-browser-helpers.mjs";
 import { getStateLocksDir, hashOracleStateKey, listStateLeaseMetadata, releaseStateLease, withStateLock, writeStateLeaseMetadata } from "./state-coordination-helpers.mjs";
 
@@ -114,7 +114,7 @@ function readDevToolsActivePort(profileDir) {
 }
 
 /**
- * The live local process holding Chrome's profile lock, if any. POSIX Chrome links SingletonLock to `<host>-<pid>`.
+ * A live local PID named by Chrome's profile lock. POSIX Chrome links SingletonLock to `<host>-<pid>`.
  * @param {string} profileDir
  * @returns {number | undefined}
  */
@@ -131,9 +131,6 @@ export function managedProfileHolderPid(profileDir) {
   const separator = target.lastIndexOf("-");
   const pid = Number(target.slice(separator + 1));
   if (separator <= 0 || target.slice(0, separator) !== hostname() || !Number.isInteger(pid) || !isProcessAlive(pid)) return undefined;
-  // Chrome links the lock within a second of starting; a process that started later reused a dead holder's pid.
-  const startedAtMs = readProcessStartedAtMillis(pid);
-  if (Number.isFinite(startedAtMs) && startedAtMs > lstatSync(lockPath).mtimeMs + 2_000) return undefined;
   return pid;
 }
 

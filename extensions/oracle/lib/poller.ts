@@ -63,7 +63,7 @@ interface OracleWakeupTargetLeaseMetadata {
   sessionId: string;
   processPid: number;
   processStartedAt?: string;
-  processStartedAtUtc?: string;
+  processIdentity?: { pid: number; legacyStartedAt?: string; startedAt?: string };
   updatedAt: string;
 }
 
@@ -129,7 +129,9 @@ async function collectLiveWakeupTargetLeases(now = Date.now()): Promise<Array<Or
   const liveTargets: Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }> = [];
   for (const lease of leases) {
     // An inconclusive probe does not displace a live session's lease before its TTL.
-    if (trackedProcessState(lease.processPid, lease.processStartedAtUtc ?? lease.processStartedAt, false, lease.updatedAt) === "dead") {
+    const identity = lease.processIdentity;
+    const startedAt = identity?.pid === lease.processPid && identity.legacyStartedAt === lease.processStartedAt ? identity.startedAt : undefined;
+    if (trackedProcessState(lease.processPid, startedAt) === "dead") {
       await releaseLease(WAKEUP_TARGET_LEASE_KIND, lease.leaseKey).catch(() => undefined);
       continue;
     }
@@ -299,7 +301,7 @@ async function scan(
     sessionId,
     processPid: process.pid,
     processStartedAt,
-    processStartedAtUtc: readProcessStartedAt(process.pid),
+    processIdentity: { pid: process.pid, legacyStartedAt: processStartedAt, startedAt: readProcessStartedAt(process.pid) },
     updatedAt: new Date().toISOString(),
   }).catch(() => undefined);
   if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;

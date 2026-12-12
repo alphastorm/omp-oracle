@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import ts from 'typescript';
 import { EventEmitter } from 'node:events';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { boundWorkerIdentity, mergeWorkerHandoff } from '../extensions/oracle/shared/job-coordination-helpers.mjs';
 import * as lifecycle from '../extensions/oracle/shared/job-lifecycle-helpers.mjs';
 import { withLock } from '../extensions/oracle/worker/state-locks.mjs';
 import { AgentBrowserTimeoutError, AGENT_BROWSER_TIMEOUTS, batchInvocation, fillCommand } from '../extensions/oracle/worker/agent-browser-helpers.mjs';
@@ -127,7 +128,7 @@ try {
   const dependencyNames = ['createHash','existsSync','readFile','writeFile','rename','chmod','mkdir','join','basename','captureExpression','captureDownload','collectionOutcome','composeResearchResponse','durationLabelSeconds','readResearchReportState','redactTransportSecrets','turnContentSha256','validateArtifactBytes','appendOracleJobLifecycleEvent','applyOracleJobCleanupWarnings','jobDir','evalPage','openUrl','conversationIdFromUrl','sleep','usesSharedBrowser','timedOutRecollectionBinding','AgentBrowserTimeoutError'];
   // The browser adapter retains dead session identities and enforces the Unix socket limit.
   // Collection itself still executes production functions against real Chromium above.
-  const factory = new Function('RelayCdpClient','activateDownloadControl','collectNativeDownload','isolatedPageTarget','sharedBrowserEndpoint',...dependencyNames, `let currentJob; let shuttingDown=false; let conversationLeftEpisode=false;
+  const factory = new Function('boundWorkerIdentity','mergeWorkerHandoff','RelayCdpClient','activateDownloadControl','collectNativeDownload','isolatedPageTarget','sharedBrowserEndpoint',...dependencyNames, `let currentJob; let shuttingDown=false; let conversationLeftEpisode=false;
     const ARTIFACT_DOWNLOAD_TIMEOUT_MS=5000;
     const retiredSessions=new Set();
     const jobId='synthetic', ORACLE_STATE_DIR='synthetic';
@@ -144,6 +145,7 @@ try {
     async function tryAcquireRuntimeLeaseForJob() { return true; }
     async function tryAcquireConversationLeaseForJob() { return true; }
     function readProcessStartedAt() { return 'synthetic'; }
+    function readLegacyProcessStartedAt() { return 'synthetic'; }
     function randomUUID() { return crypto.randomUUID(); }
     async function log() {}
     async function heartbeat() {}
@@ -163,7 +165,7 @@ try {
       collect:async(job,binding,fallbackText)=>{currentJob=job;await collectBoundResult(job,binding,fallbackText);return currentJob;},
       recollect:async(job, warnings=[])=>{currentJob=job;retiredSessions.add(job.runtimeSessionName);nextCleanupWarnings=warnings;await runRecollection();return currentJob;}
     };`);
-  const makeWorker = (dir, isolatedTarget) => factory(RelayCdpClient,activateDownloadControl,collectNativeDownload,isolatedTarget,sharedBrowserEndpoint,createHash,existsSync,readFile,writeFile,rename,chmod,mkdir,join,basename,captureExpression,captureDownload,collectionOutcome,composeResearchResponse,durationLabelSeconds,readResearchReportState,
+  const makeWorker = (dir, isolatedTarget) => factory(boundWorkerIdentity,mergeWorkerHandoff,RelayCdpClient,activateDownloadControl,collectNativeDownload,isolatedTarget,sharedBrowserEndpoint,createHash,existsSync,readFile,writeFile,rename,chmod,mkdir,join,basename,captureExpression,captureDownload,collectionOutcome,composeResearchResponse,durationLabelSeconds,readResearchReportState,
     redactTransportSecrets,turnContentSha256,validateArtifactBytes,appendOracleJobLifecycleEvent,applyOracleJobCleanupWarnings,dir,evalPage,openUrl,conversationIdFromUrl,() => sleep(1),usesSharedBrowser,timedOutRecollectionBinding,AgentBrowserTimeoutError);
   const jobDir = join(root, 'job');
   await mkdir(jobDir);
@@ -738,7 +740,7 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
     const initialFiles = await fileMap(directory);
     class Clock extends Date { constructor(...args) { super(...(args.length ? args : [now])); } static now() { return now; } }
     const deps = {
-      ...life, ...capture, ...flow, ...ui, ...signals,
+      ...life, ...capture, ...flow, ...ui, ...signals, ...await load('shared/job-coordination-helpers.mjs'),
       Date: Clock, process: fakeProcess, createHash, existsSync, chmod, mkdir, join, basename,
       jobId: job.id, jobDir: directory, jobPath, ORACLE_STATE_DIR: join(root, 'locks'), AGENT_BROWSER_BIN: 'unused',
       AgentBrowserTimeoutError, RELOAD_RECONCILE_TIMEOUT_MS: 100, RELOAD_RECONCILE_POLL_MS: 10,
@@ -774,7 +776,7 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
           }
         }
       },
-      withLock, readProcessStartedAt: () => 'fixture-start', randomUUID: () => 'fixture-session',
+      withLock, readProcessStartedAt: () => 'fixture-start', readLegacyProcessStartedAt: () => 'fixture-start', randomUUID: () => 'fixture-session',
       jobBlocksAdmission: () => false, usesSharedBrowser: () => true,
       assertAgentBrowserVersionSupported: async () => {}, assertManagedBrowserUnchanged: async () => {},
       tryAcquireRuntimeLeaseForJob: async () => { events.calls.push('runtime-lease'); return true; },

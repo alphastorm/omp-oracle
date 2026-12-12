@@ -28,7 +28,7 @@ import { promoteQueuedJobsWithinAdmissionLock } from "../extensions/oracle/lib/q
 import { getProjectId, releaseRuntimeLease } from "../extensions/oracle/lib/runtime.ts";
 import { registerOracleCommands } from "../extensions/oracle/lib/commands.ts";
 import { registerOracleTools } from "../extensions/oracle/lib/tools.ts";
-import { readProcessStartedAt, waitForProcessStartedAt } from "../extensions/oracle/shared/process-helpers.mjs";
+import { readLegacyProcessStartedAt } from "../extensions/oracle/shared/process-helpers.mjs";
 import oracleExtension from "../extensions/oracle/index.ts";
 import {
     appendAssistantMessage, asRecord,
@@ -694,7 +694,7 @@ async function testWakeupDeliveryMatrix(config: OracleConfig): Promise<void> {
       if (row.liveTarget) {
         const job = readJob(jobId);
         assert(job, `${row.name}: terminal job should exist`);
-        const processStartedAt = readProcessStartedAt(process.pid);
+        const processStartedAt = readLegacyProcessStartedAt(process.pid);
         liveTargetLeaseKey = `${job.projectId}::${job.sessionId}::${process.pid}::${processStartedAt || "unknown"}`;
         await writeLeaseMetadata("wakeup-target", liveTargetLeaseKey, {
           leaseKey: liveTargetLeaseKey,
@@ -769,7 +769,7 @@ async function testPollerDoesNotStealNotificationFromLiveSessionTarget(config: O
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "live-target holder should expose a pid");
-  const holderStartedAt = readProcessStartedAt(holderPid);
+  const holderStartedAt = readLegacyProcessStartedAt(holderPid);
   const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
   await writeLeaseMetadata("wakeup-target", wakeupTargetLeaseKey, {
     leaseKey: wakeupTargetLeaseKey,
@@ -898,7 +898,7 @@ async function testFreshWakeupTargetLeasePublishIsAtomic(): Promise<void> {
     projectId: process.cwd(),
     sessionId: "/tmp/oracle-sanity-fresh-wakeup-target.jsonl",
     processPid: process.pid,
-    processStartedAt: readProcessStartedAt(process.pid),
+    processStartedAt: readLegacyProcessStartedAt(process.pid),
     updatedAt: new Date().toISOString(),
     padding: "x".repeat(512 * 1024),
   }).finally(() => {
@@ -946,7 +946,7 @@ async function testWakeupTargetLeaseRenewalStaysVisibleToAdopters(config: Oracle
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "live-renew holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAt(holderPid);
+  const holderStartedAt = readLegacyProcessStartedAt(holderPid);
   const wakeupTargetLeaseKey = `${getPollerSessionKey(submitterSessionFile, process.cwd())}::${holderPid}::${holderStartedAt || "unknown"}`;
   const padding = "x".repeat(256 * 1024);
   await writeLeaseMetadata("wakeup-target", wakeupTargetLeaseKey, {
@@ -1036,7 +1036,7 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveAfterClaim
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "transition holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAt(holderPid);
+  const holderStartedAt = readLegacyProcessStartedAt(holderPid);
   const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
   let activatedOrigin = false;
 
@@ -1115,7 +1115,7 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveBeforePers
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "late transition holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAt(holderPid);
+  const holderStartedAt = readLegacyProcessStartedAt(holderPid);
   const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
   let activatedOrigin = false;
 

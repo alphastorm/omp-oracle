@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess, { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import fs, { existsSync } from "node:fs";
 import fsPromises, { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
@@ -17,6 +17,8 @@ const agentDir = join(root, "agent");
 const fakeBinary = join(root, "agent-browser");
 const driverLog = join(root, "driver.jsonl");
 const driverState = join(root, "driver-state.json");
+const fsReadFileSync = fs.readFileSync;
+const execFileSync = childProcess.execFileSync;
 let driverRevision = 0;
 process.env.PI_ORACLE_STATE_DIR = join(root, "state");
 process.env.PI_ORACLE_JOBS_DIR = join(root, "jobs");
@@ -463,37 +465,48 @@ process.stdin.on("end", () => {
   });
 });
 
-test("reconciliation frees reused PIDs without trusting legacy or missing start tokens", { skip: process.platform === "win32" }, async (t) => {
+test("reconciliation frees a proven reused PID but keeps a legacy worker or recollector", { skip: process.platform === "win32" }, async (t) => {
   const jobs = await import("../extensions/oracle/lib/jobs.js");
-  const { readProcessStartedAtMillis } = await import("../extensions/oracle/shared/process-helpers.mjs");
+  const { readLegacyProcessStartedAt, waitForProcessStartedAt } = await import("../extensions/oracle/shared/process-helpers.mjs");
+  const { mergeWorkerHandoff } = await import("../extensions/oracle/shared/job-coordination-helpers.mjs");
   const { countLiveRuntimeLeases } = await import("../extensions/oracle/lib/runtime.js");
   const { listLeaseMetadata, writeLeaseMetadata, releaseLease } = await import("../extensions/oracle/lib/locks.js");
   const { createJobForTest, completeJob } = await import("./oracle-sanity-support.js");
   const prior = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
   const priorExited = once(prior, "exit");
   await once(prior, "spawn");
-  let legacyToken: string;
+  let legacyToken: string | undefined, priorToken: string | undefined;
   try {
-    legacyToken = childProcess.execFileSync("ps", ["-o", "lstart=", "-p", String(prior.pid)], { encoding: "utf8" }).trim();
+    legacyToken = readLegacyProcessStartedAt(prior.pid);
+    priorToken = await waitForProcessStartedAt(prior.pid);
   } finally {
     prior.stdin.end();
     await priorExited;
   }
+  assert.ok(legacyToken && priorToken);
+  await sleep(process.platform === "darwin" ? 1_050 : 25);
   const occupant = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
   const exited = once(occupant, "exit");
   t.after(async () => { occupant.stdin.end(); await exited; });
   await once(occupant, "spawn");
-  const lastSeen = new Date(readProcessStartedAtMillis(occupant.pid) - 1000).toISOString();
-  const ids = await Promise.all(["active", "pending", "clean"].map(async (kind) => {
+  assert.ok(occupant.pid);
+  const occupantPid = occupant.pid;
+  const lastSeen = "2001-01-01T00:00:00.000Z";
+  const ids = await Promise.all(["active", "pending", "clean", "legacy", "recollected"].map(async (kind) => {
     const id = await createJobForTest(config, root, join(root, `reused-${kind}.jsonl`));
     if (kind !== "active") await completeJob(id, "failed");
-    const job = await jobs.updateJob(id, (job) => ({
-      ...job,
-      workerPid: occupant.pid,
-      workerStartedAt: kind === "pending" ? undefined : legacyToken,
-      heartbeatAt: lastSeen,
-      cleanupPending: kind === "pending",
-    }));
+    const job = await jobs.updateJob(id, (job) => {
+      // Represent the old PID with today's occupant, but retain the prior worker's start evidence.
+      const recorded = kind === "legacy" ? { ...job, workerPid: occupantPid, workerStartedAt: legacyToken }
+        : mergeWorkerHandoff(job, { pid: occupantPid, legacyStartedAt: kind === "pending" ? undefined : legacyToken, startedAt: priorToken });
+      return {
+        ...recorded,
+        // Even if PID and the second-resolution legacy token repeat, an old recollector replaces the session.
+        runtimeSessionName: kind === "recollected" ? `recollection-${job.runtimeSessionName}` : job.runtimeSessionName,
+        heartbeatAt: lastSeen,
+        cleanupPending: kind === "pending" || kind === "recollected",
+      };
+    });
     t.after(async () => {
       await releaseLease("runtime", job.runtimeId);
       await rm(jobs.getJobDir(id), { recursive: true, force: true });
@@ -514,7 +527,9 @@ test("reconciliation frees reused PIDs without trusting legacy or missing start 
     const repaired = await jobs.reconcileStaleOracleJobs();
     assert.equal(repaired.find((job) => job.id === ids[0])?.status, "failed");
     assert.equal(jobs.readJob(ids[1]!)?.cleanupPending, false);
-    assert.equal(countLiveRuntimeLeases(), 0);
+    assert.equal(jobs.readJob(ids[4]!)?.cleanupPending, true);
+    assert.ok(existsSync(jobs.readJob(ids[4]!)!.archivePath));
+    assert.equal(countLiveRuntimeLeases(), 2);
     assert.equal(listLeaseMetadata<{ jobId: string }>("runtime").filter((lease) => ids.slice(0, 2).includes(lease.jobId)).length, 0);
     assert.deepEqual(signals, []);
   } finally {
@@ -522,15 +537,90 @@ test("reconciliation frees reused PIDs without trusting legacy or missing start 
   }
 });
 
+test("a clock step cannot clean up or cancel a live tokenless worker", { skip: process.platform === "win32" }, async (t) => {
+  const jobs = await import("../extensions/oracle/lib/jobs.js");
+  const { listLeaseMetadata, writeLeaseMetadata, releaseLease } = await import("../extensions/oracle/lib/locks.js");
+  const { jobWorkerState } = await import("../extensions/oracle/shared/job-coordination-helpers.mjs");
+  const { createJobForTest } = await import("./oracle-sanity-support.js");
+  const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
+  const exited = once(child, "exit");
+  t.after(async () => { child.stdin.end(); await exited; });
+  await once(child, "spawn");
+
+  const observedAt = "2026-01-02T00:00:02.000Z";
+  const [active, requested] = await Promise.all(["active", "cancel"].map(async (kind) => {
+    const id = await createJobForTest(config, root, join(root, `clock-step-${kind}.jsonl`));
+    const job = await jobs.updateJob(id, (current) => ({ ...current, workerPid: child.pid, heartbeatAt: observedAt }));
+    await writeLeaseMetadata("runtime", job.runtimeId, { ...job, jobId: id });
+    t.after(async () => {
+      await releaseLease("runtime", job.runtimeId);
+      await rm(jobs.getJobDir(id), { recursive: true, force: true });
+    });
+    return job;
+  }));
+
+  let shifted = false;
+  const exec = childProcess.execFileSync;
+  const probe = t.mock.method(childProcess, "execFileSync", (file: string, ...args: unknown[]) => {
+    if (file === "ps" && Array.isArray(args[0]) && args[0].includes(String(child.pid))) {
+      return shifted ? "Fri Jan  2 00:00:03 2026\n" : "Fri Jan  2 00:00:01 2026\n";
+    }
+    return Reflect.apply(exec, childProcess, [file, ...args]);
+  });
+  const kill = process.kill;
+  const signals: string[] = [];
+  const observe = t.mock.method(process, "kill", (pid: number, signal?: string | number) => {
+    if (pid === child.pid && signal !== 0) { signals.push(String(signal)); return true; }
+    return kill(pid, signal);
+  });
+  const now = Date.now;
+  const clock = t.mock.method(Date, "now", () => now() + (shifted ? 2_100 : 0));
+  syncBuiltinESMExports();
+  try {
+    assert.notEqual(jobWorkerState(active), "dead");
+    shifted = true;
+    const worker = jobWorkerState(active);
+    const explicit = await jobs.cancelOracleJob(requested.id, "fixture cancellation");
+    await jobs.reconcileStaleOracleJobs();
+    const leases = listLeaseMetadata<{ jobId: string }>("runtime");
+    assert.deepEqual({
+      claimedDead: worker === "dead",
+      explicit: explicit.status,
+      pendingIntent: Boolean(explicit.cancelRequestedAt),
+      active: jobs.readJob(active.id)?.status,
+      retried: jobs.readJob(requested.id)?.status,
+      archive: [active, requested].map((job) => existsSync(job.archivePath)),
+      lease: [active, requested].map((job) => leases.some((lease) => lease.jobId === job.id)),
+      signals,
+    }, {
+      claimedDead: false,
+      explicit: "submitted",
+      pendingIntent: true,
+      active: "submitted",
+      retried: "submitted",
+      archive: [true, true],
+      lease: [true, true],
+      signals: [],
+    });
+  } finally {
+    clock.mock.restore();
+    observe.mock.restore();
+    probe.mock.restore();
+    syncBuiltinESMExports();
+  }
+});
+
 test("reconciliation retries a requested cancellation despite a fresh heartbeat", { skip: process.platform === "win32" }, async (t) => {
   const jobs = await import("../extensions/oracle/lib/jobs.js");
-  const { waitForProcessStartedAt } = await import("../extensions/oracle/shared/process-helpers.mjs");
+  const { readLegacyProcessStartedAt, waitForProcessStartedAt } = await import("../extensions/oracle/shared/process-helpers.mjs");
+  const { mergeWorkerHandoff } = await import("../extensions/oracle/shared/job-coordination-helpers.mjs");
   const { createJobForTest } = await import("./oracle-sanity-support.js");
   const child = spawn(process.execPath, ["-e", "process.stdin.resume()"]);
   const exited = once(child, "exit");
   await once(child, "spawn");
   const token = await waitForProcessStartedAt(child.pid);
-  assert.ok(token);
+  const pid = child.pid;
+  assert.ok(token && pid);
   const id = await createJobForTest(config, root, join(root, "retry-cancel.jsonl"));
   t.after(async () => {
     child.stdin.end();
@@ -538,13 +628,14 @@ test("reconciliation retries a requested cancellation despite a fresh heartbeat"
     await rm(jobs.getJobDir(id), { recursive: true, force: true });
   });
   const job = await jobs.updateJob(id, (current) => ({
-    ...current, workerPid: child.pid, workerStartedAt: token, heartbeatAt: new Date().toISOString(),
+    ...mergeWorkerHandoff(current, { pid, legacyStartedAt: readLegacyProcessStartedAt(pid), startedAt: token }), heartbeatAt: new Date().toISOString(),
   }));
-  const exec = childProcess.execFileSync;
-  const failed = t.mock.method(childProcess, "execFileSync", (file: string, ...args: unknown[]) => {
-    if (file === "ps") throw Object.assign(new Error("injected identity timeout"), { code: "ETIMEDOUT" });
-    return Reflect.apply(exec, childProcess, [file, ...args]);
-  });
+  const unavailable = () => { throw Object.assign(new Error("injected identity timeout"), { code: "ETIMEDOUT" }); };
+  const failed = process.platform === "linux"
+    ? t.mock.method(fs, "readFileSync", (file: unknown, ...args: unknown[]) =>
+      file === `/proc/${pid}/stat` ? unavailable() : Reflect.apply(fsReadFileSync, fs, [file, ...args]))
+    : t.mock.method(childProcess, "execFileSync", (file: string, ...args: unknown[]) =>
+      file === "ps" ? unavailable() : Reflect.apply(execFileSync, childProcess, [file, ...args]));
   syncBuiltinESMExports();
   try {
     const pending = await jobs.cancelOracleJob(id, "fixture cancellation");
@@ -613,6 +704,8 @@ if (process.argv.slice(2).join(" ") === "session list") {
         if (file === "ps" && Array.isArray(args[0]) && child?.pid && args[0].includes(String(child.pid))) return "";
         return Reflect.apply(realExec, childProcess, [file, ...args]);
       });
+      const procfs = process.platform === "linux" ? subtest.mock.method(fs, "readFileSync", (file: unknown, ...args: unknown[]) =>
+        child?.pid && file === `/proc/${child.pid}/stat` ? "" : Reflect.apply(fsReadFileSync, fs, [file, ...args])) : undefined;
       const renaming = subtest.mock.method(fsPromises, "rename", async (...args: Parameters<typeof realRename>) => {
         if (id && args[1] === join(jobs.getJobDir(id), "job.json") && child &&
           JSON.parse(await readFile(args[0], "utf8")).workerPid === child.pid && !handoffFailed) {
@@ -641,6 +734,7 @@ if (process.argv.slice(2).join(" ") === "session list") {
       } finally {
         spawning.mock.restore();
         probing.mock.restore();
+        procfs?.mock.restore();
         renaming.mock.restore();
         syncBuiltinESMExports();
         if (child && child.exitCode === null && child.signalCode === null) { child.ref(); child.kill("SIGTERM"); }

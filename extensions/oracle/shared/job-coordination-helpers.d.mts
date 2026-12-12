@@ -3,16 +3,14 @@ import type { trackedProcessState } from "./process-helpers.mjs";
 
 export interface OracleWorkerIdentity {
   workerPid?: number;
-  workerNonce?: string;
   workerStartedAt?: string;
-  workerStartedAtUtc?: string;
-  workerObservedAt?: string;
+  workerIdentity?: OracleSpawnedWorker & { runtimeSessionName: string };
 }
 
 export interface OracleAdmissionBlockingJobLike extends OracleWorkerIdentity {
+  runtimeSessionName?: string;
   status?: string;
   cleanupPending?: boolean;
-  heartbeatAt?: string;
   lifecycleEvents?: OracleJobLifecycleEvent[];
 }
 
@@ -21,7 +19,6 @@ export interface OracleSpawnedWorker {
   nonce?: string;
   startedAt?: string;
   legacyStartedAt?: string;
-  observedAt?: string;
 }
 
 export interface OracleRuntimeLeaseMetadataLike {
@@ -81,7 +78,8 @@ export declare function compareQueuedOracleJobs(
 ): number;
 export declare function hasDurableWorkerHandoff(job: { status?: string; workerPid?: number } | undefined): boolean;
 export declare function spawnOracleWorker(workerPath: string, jobId: string): Promise<OracleSpawnedWorker>;
-export declare function mergeWorkerHandoff<TJob extends OracleWorkerIdentity>(job: TJob, worker: OracleSpawnedWorker): TJob & OracleWorkerIdentity;
+export declare function boundWorkerIdentity(job: OracleWorkerIdentity & { runtimeSessionName?: string }): OracleWorkerIdentity["workerIdentity"];
+export declare function mergeWorkerHandoff<TJob extends OracleWorkerIdentity & { runtimeSessionName: string }>(job: TJob, worker: OracleSpawnedWorker): TJob & OracleWorkerIdentity;
 export declare function jobWorkerState(job: OracleAdmissionBlockingJobLike, readState?: typeof trackedProcessState): ReturnType<typeof trackedProcessState>;
 export declare function terminateJobWorker(job: OracleAdmissionBlockingJobLike): Promise<boolean>;
 export declare function hasAdmissionBlockingWorker(
