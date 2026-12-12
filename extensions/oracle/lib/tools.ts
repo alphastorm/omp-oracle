@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createArchive, type ArchiveCreationResult, type ArchiveSizeBreakdownRow } from "./archive.js";
 import { runOracleAuthBootstrap } from "./auth.js";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { StringEnum, type JsonObject } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { formatOracleCancelOutcome, formatOracleJobSummary, formatOracleSubmitResponse, type OracleReadinessStatus } from "../shared/job-observability-helpers.mjs";
@@ -1066,16 +1066,17 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         const projectCwd = getProjectId(ctx.cwd);
         const baseConfig = loadOracleConfig(projectCwd, { projectConfigTrustCwd: ctx.cwd, projectConfigTrusted: isOracleProjectTrusted(ctx) });
         const provider = normalizeOracleProvider(params.provider, baseConfig.defaults.provider, "oracle_auth");
-        const message = await runOracleAuthBootstrap(authWorkerPath, projectCwd, provider, { projectConfigTrustCwd: ctx.cwd, projectConfigTrusted: isOracleProjectTrusted(ctx) });
+        const { outcome, message } = await runOracleAuthBootstrap(authWorkerPath, projectCwd, provider, { projectConfigTrustCwd: ctx.cwd, projectConfigTrusted: isOracleProjectTrusted(ctx) });
         const details = {
           refreshed: true,
           provider,
           authSeedProfileDir: resolveOracleConfigForProvider(baseConfig, provider).browser.authSeedProfileDir,
         };
+        const structuredContent: JsonObject = outcome === "cookie_imported" ? { ...details, message } : { outcome, provider, message };
         return {
           content: [{ type: "text" as const, text: message }],
           details,
-          structuredContent: { ...details, message },
+          structuredContent,
         };
       } catch (error) {
         return buildOracleToolErrorResult("oracle_auth", error, {});
@@ -1096,8 +1097,9 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
       "Use context-rich archives when they fit; use files='.' for broad repo-wide asks. Default exclusions already skip common bulky outputs and obvious credentials/private data. Directory expansion also skips Git-ignored files when Git can list the worktree.",
       "Pass chatGptConversationId only when the user explicitly provides an existing ChatGPT conversation id/URL; otherwise omit it for a fresh thread.",
       "If auth is stale, call oracle_auth at most once before retrying. If oracle_auth fails, stop and report it.",
-      "If details.error.code is 'archive_too_large', retry once with a smaller archive using the reported size/pruning details; do not loop.",
-      "If details.error.code is 'submit_aborted', the caller cancelled; do not resubmit unless asked.",
+      "Read the failure code at result.code in codemode or at details.error.code in ordinary tool results.",
+      "If the failure code is 'archive_too_large', retry once with a smaller archive using the reported size/pruning details; do not loop.",
+      "If the failure code is 'submit_aborted', the caller cancelled; do not resubmit unless asked.",
       "After a successful or queued oracle_submit, stop and report only the dispatch summary. Do not keep working while the oracle job runs, and do not poll; if the user later asks for status, call oracle_read with the returned jobId.",
       "For ChatGPT, use preset only when the user requests model control; otherwise omit it. For Grok, pass provider='grok' and omit preset.",
     ],
@@ -1407,6 +1409,9 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
             artifactsPath: details.job.artifactsPath,
             artifactPaths: current.artifactPaths,
             promptSendState: current.promptSendState,
+            collectionStatus: current.collectionStatus,
+            collectionRequiredMissing: current.collectionRequiredMissing,
+            collectionOptionalMissing: current.collectionOptionalMissing,
             recollectionNeeded: current.recollectionNeeded,
             recollectionCompletionVerifiedAt: current.recollectionCompletionVerifiedAt,
             workerLogPath: current.workerLogPath,

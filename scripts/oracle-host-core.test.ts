@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, watch } from "node:fs";
-import { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { existsSync, type PathLike } from "node:fs";
+import fs, { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { Check } from "typebox/value";
 
 const root = await mkdtemp(join(tmpdir(), "oracle-host-core-"));
 const repoRoot = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -305,6 +307,7 @@ async function waitForFile(path: string): Promise<void> {
 
 test("oracle_submit honours cancellation before handoff", { skip: process.platform === "win32", timeout: 12_000 }, async (t) => {
   const { registerOracleTools } = await import("../extensions/oracle/lib/tools.js");
+  const { SUBMIT_OUTPUT } = await import("../extensions/oracle/lib/tool-output.js");
   const { getJobDir, readJob } = await import("../extensions/oracle/lib/jobs.js");
   const { acquireLock, listLeaseMetadata, releaseLock } = await import("../extensions/oracle/lib/locks.js");
   const project = join(root, "submit-project");
@@ -353,7 +356,10 @@ process.stdin.on("end", () => {
   const ctx = createExtensionCtx({ getSessionFile: () => sessionFile } as Parameters<typeof createExtensionCtx>[0], undefined, project, "print");
   const submit = (signal: AbortSignal) => harness.tools.get("oracle_submit")!.execute!(
     "abort-test", { prompt: "Fixture. Do not send.", files: ["context.txt"], preset: "instant" }, signal, undefined, ctx,
-  ) as Promise<{ details: { error?: { code: string; message: string }; job?: { id: string; status: string } } }>;
+  ) as Promise<{
+    details: { error?: { code: string; message: string }; job?: { id: string; status: string } };
+    structuredContent?: unknown;
+  }>;
   const reset = async () => {
     await Promise.all([ready, hold, workerLog].map((path) => rm(path, { force: true })));
     for (const name of await readdir(jobsDir)) await rm(join(jobsDir, name), { recursive: true, force: true });
@@ -393,14 +399,19 @@ process.stdin.on("end", () => {
       subtest.after(reset);
       const holder = await acquireLock(kind, "global", { processPid: process.pid, owner: "fixture" });
       const controller = new AbortController();
-      const contender = `.tmp-${basename(holder.path)}.`;
-      // Observe an actual acquisition attempt, not a timer that might fire before the archive finishes.
+      // Observe the real lock collision; filesystem watchers can miss the short-lived contender.
       let entered!: () => void;
       const waiting = new Promise<void>((resolve) => { entered = resolve; });
-      const watcher = watch(dirname(holder.path), { persistent: false }, (_event, name) => {
-        // macOS can deliver the holder's own creation event after the watch starts.
-        if (name?.startsWith(contender) && (kind !== "admission" || existsSync(ready))) entered();
+      const rename = fs.rename;
+      const renameSpy = subtest.mock.method(fs, "rename", async (from: PathLike, to: PathLike) => {
+        try {
+          await rename(from, to);
+        } catch (error) {
+          if (to === holder.path) entered();
+          throw error;
+        }
       });
+      syncBuiltinESMExports();
       const result = submit(controller.signal);
       try {
         assert.equal(await Promise.race([waiting.then(() => "waiting"), sleep(1_800, "not waiting", { ref: false })]), "waiting");
@@ -411,7 +422,9 @@ process.stdin.on("end", () => {
         assert.equal(existsSync(ready), kind === "admission");
         assert.equal(JSON.parse(await readFile(join(holder.path, "metadata.json"), "utf8")).owner, "fixture");
       } finally {
-        watcher.close();
+        controller.abort();
+        renameSpy.mock.restore();
+        syncBuiltinESMExports();
         await releaseLock(holder);
         await result;
       }
@@ -439,11 +452,16 @@ process.stdin.on("end", () => {
       await rm(hold, { force: true });
       await result;
     }
-    const { details } = await result;
+    const { details, structuredContent } = await result;
     assert.equal(details.error?.code, "submit_aborted");
     assert.match(details.error!.message, /before the worker started/);
     assert.equal(details.job?.id, jobId);
     assert.equal(details.job?.status, "cancelled");
+    assert.ok(Check(SUBMIT_OUTPUT, structuredContent), "aborted submit must return a schema-valid result");
+    assert.ok("code" in structuredContent);
+    assert.equal(structuredContent.code, "submit_aborted");
+    assert.equal(structuredContent.jobId, details.job?.id);
+    assert.equal(structuredContent.status, details.job?.status);
     const job = readJob(jobId);
     assert.equal(job?.status, "cancelled");
     assert.equal(job.workerPid, undefined);

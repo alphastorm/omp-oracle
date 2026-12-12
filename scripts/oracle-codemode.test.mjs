@@ -42,6 +42,9 @@ test("Pi codemode receives schema-valid results from all five Oracle tools", { t
     id: jobId, projectId: root, cwd: root, sessionId: join(root, "origin.jsonl"),
     status: "complete", phase: "complete", createdAt: at, completedAt: at, responsePath, artifactPaths: [],
     selection: { provider: "chatgpt", preset: "instant", modelFamily: "instant" },
+    collectionStatus: "partial",
+    collectionRequiredMissing: ["source-links"],
+    collectionOptionalMissing: ["artifact:optional"],
   }), { mode: 0o600 });
   Object.assign(process.env, isolatedEnv);
   const fetch = t.mock.method(globalThis, "fetch", async () => { throw new Error("Codemode fixture must not access the network"); });
@@ -106,6 +109,11 @@ test("Pi codemode receives schema-valid results from all five Oracle tools", { t
     assert.equal(submit.code, "archive_input_missing");
     assert.equal(submit.rejectedValue, "absent.md");
     assert.deepEqual([read.jobId, read.responsePath, read.responseText, read.responseTruncated], [jobId, responsePath, response, false]);
+    assert.equal(read.status, "complete");
+    assert.equal(read.responseAvailable, true);
+    assert.equal(read.collectionStatus, "partial");
+    assert.deepEqual(read.collectionRequiredMissing, ["source-links"]);
+    assert.deepEqual(read.collectionOptionalMissing, ["artifact:optional"]);
     assert.deepEqual(cancel, { jobId, status: "complete", cancelled: false, completedAt: at });
     assert.equal(missingRead.code, "job_not_found");
     assert.equal(missingCancel.code, "job_not_found");

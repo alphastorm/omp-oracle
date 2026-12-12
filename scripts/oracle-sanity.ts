@@ -151,6 +151,7 @@ import {
 import { createArchiveForTesting, mergeArchiveEntryGroupsForTesting, resolveExpandedArchiveEntries } from "../extensions/oracle/lib/archive.ts";
 import { classifyOracleReadinessError, getQueueAdmissionFailure, getQueuedArchivePressure, registerOracleTools, resolveChatGptConversationReference } from "../extensions/oracle/lib/tools.ts";
 import { registerOracleCommands } from "../extensions/oracle/lib/commands.ts";
+import { SUBMIT_OUTPUT } from "../extensions/oracle/lib/tool-output.ts";
 import oracleExtension from "../extensions/oracle/index.ts";
 import { runPollerSanitySuite } from "./oracle-sanity-poller-suite.ts";
 import {
@@ -1594,10 +1595,15 @@ async function testOracleSubmitUsesWorkspaceRootForSubdirectoryCwd(config: Oracl
       undefined,
       () => { },
       ctx,
-    ) as { details?: unknown };
+    ) as { details?: unknown; structuredContent?: unknown };
     const submittedJob = asRecord(asRecord(submitResult.details)?.job);
     jobId = typeof submittedJob?.id === "string" ? submittedJob.id : undefined;
     assert(jobId, "oracle submit should still return a structured job id when invoked from a subdirectory cwd");
+
+    const receipt = submitResult.structuredContent;
+    assert(Check(SUBMIT_OUTPUT, receipt), "dispatched submit should return a schema-valid receipt");
+    assert("queue" in receipt && !receipt.queue.queued && receipt.status === "submitted", "receipt should identify a dispatched job");
+    assert(receipt.jobId === jobId && receipt.status === submittedJob?.status, "receipt job id and status should match details.job");
 
     const persistedJob = readJob(jobId);
     assert(persistedJob?.projectId === workspaceRoot, "oracle submit should persist the workspace root as the project id when invoked from a subdirectory cwd");
@@ -3821,7 +3827,6 @@ async function testOraclePromptTemplateCutover(): Promise<void> {
   assert(promptSource.includes("After a successful or queued `oracle_submit`, end your turn"), "/oracle prompt should only end the turn after successful/queued submit results, not retryable oversize failures");
   assert(promptSource.includes("If `oracle_submit` returns a queued job instead of an immediately dispatched one, treat that as success"), "/oracle prompt should explain queued oracle submissions as successful waits");
   assert(toolsSource.includes("call oracle_auth at most once before retrying"), "oracle submit tool guidance should tell agents to refresh auth once before retrying stale-auth failures");
-  assert(toolsSource.includes("details.error.code is 'archive_too_large'"), "oracle submit tool guidance should explicitly recognize retryable archive_too_large failures");
   assert(toolsSource.includes("retry once with a smaller archive"), "oracle submit tool guidance should tell agents to retry archive-too-large failures once");
   assert(toolsSource.includes("After a successful or queued oracle_submit, stop"), "oracle submit tool guidance should only stop after successful/queued submit results, not retryable oversize failures");
   assert(toolsSource.includes("Use context-rich archives when they fit"), "oracle tool guidance should tell agents to use the available archive budget when it helps");

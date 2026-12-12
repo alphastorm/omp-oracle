@@ -150,8 +150,8 @@ export function registerOracleCommands(pi: ExtensionAPI, authWorkerPath: string,
         const provider = parseOracleAuthProvider(args);
         const providerLabel = provider === "grok" ? "Grok" : provider === "chatgpt" ? "ChatGPT" : "configured provider";
         emitCommandOutput(pi, ctx, `Syncing ${providerLabel} cookies from the configured local browser profile into the oracle auth seed profile…`, "info");
-        const result = await runOracleAuthBootstrap(authWorkerPath, ctx.cwd, provider, { projectConfigTrusted: isOracleProjectTrusted(ctx) });
-        emitCommandOutput(pi, ctx, result, "info");
+        const { message } = await runOracleAuthBootstrap(authWorkerPath, ctx.cwd, provider, { projectConfigTrusted: isOracleProjectTrusted(ctx) });
+        emitCommandOutput(pi, ctx, message, "info");
       } catch (error) {
         emitCommandOutput(pi, ctx, error instanceof Error ? error.message : String(error), "warning");
       }

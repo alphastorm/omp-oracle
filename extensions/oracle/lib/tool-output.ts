@@ -43,6 +43,11 @@ export const PREFLIGHT_OUTPUT = Type.Object({
 
 export const AUTH_OUTPUT = Type.Union([
   Type.Object({ refreshed: Type.Literal(true), provider, authSeedProfileDir: Type.String(), message: Type.String() }, closed),
+  Type.Object({
+    outcome: StringEnum(["already_signed_in", "sign_in_required"], { description: "Managed-browser sign-in status; no cookies were imported." }),
+    provider,
+    message: Type.String(),
+  }, closed),
   error,
 ]);
 
@@ -79,6 +84,9 @@ export const READ_OUTPUT = Type.Union([
     artifactsPath: Type.String(),
     artifactPaths: Type.Array(Type.String()),
     promptSendState: Type.Optional(StringEnum(["not_sent", "attempted", "accepted"])),
+    collectionStatus: Type.Optional(StringEnum(["complete", "partial", "failed"])),
+    collectionRequiredMissing: Type.Optional(Type.Array(Type.String())),
+    collectionOptionalMissing: Type.Optional(Type.Array(Type.String())),
     recollectionNeeded: Type.Optional(Type.Boolean()),
     recollectionCompletionVerifiedAt: optionalString,
     workerLogPath: optionalString,
