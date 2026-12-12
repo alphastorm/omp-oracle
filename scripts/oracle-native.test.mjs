@@ -95,6 +95,28 @@ test("native Oracle status command dispatch creates no external job", { timeout:
       await session.prompt(`/oracle-read external-fixture --projectId ${JSON.stringify(owner)}`);
       messages = session.sessionManager.getEntries().filter((entry) => entry.type === "custom_message" && entry.customType === "oracle-command-output");
       assert.match(messages.at(-1).content, /Saved answer for external-fixture/);
+      const responsePath = join(jobsDir, "oracle-local-fixture", "response.md");
+      const boundary = "a".repeat(3999);
+      for (const [response, preview] of [
+        [boundary + "😺tail", boundary],
+        [boundary + "Ztail", boundary + "Z"],
+        ["a".repeat(3998) + "😺", "a".repeat(3998) + "😺"],
+      ]) {
+        await writeFile(responsePath, response);
+        const read = await bridge.read(ctx, { jobId: "local-fixture" });
+        assert.equal(read.details.job.responsePreview, preview);
+        assert.equal(read.structuredContent.responseText, preview);
+        assert.equal(read.structuredContent.responseTruncated, response.length > preview.length);
+        await session.prompt("/oracle-read local-fixture");
+        const output = session.sessionManager.getEntries().findLast((entry) =>
+          entry.type === "custom_message" && entry.customType === "oracle-command-output");
+        const length = response.length > preview.length
+          ? ` (first ${preview.length} of ${response.length} characters; the response file holds the rest)` : "";
+        const suffix = `\nresponse-preview${length}:\n${preview}`;
+        assert.ok(read.content[0].text.endsWith(suffix), "tool text must show the exact preview and length");
+        assert.ok(output.content.endsWith(suffix), "slash command must show the exact preview and length");
+        assert.equal(await readFile(responsePath, "utf8"), response, "neither read changes the saved response");
+      }
       await session.prompt(`/oracle-status --projectId ${JSON.stringify(owner)}`);
       messages = session.sessionManager.getEntries().filter((entry) => entry.type === "custom_message" && entry.customType === "oracle-command-output");
       assert.match(messages.at(-1).content, /Recent jobs: external-fixture/);

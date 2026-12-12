@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createArchive, type ArchiveCreationResult, type ArchiveSizeBreakdownRow } from "./archive.js";
 import { runOracleAuthBootstrap } from "./auth.js";
-import { StringEnum } from "@earendil-works/pi-ai";
+import { StringEnum, type JsonObject } from "@earendil-works/pi-ai";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 import { formatOracleCancelOutcome, formatOracleJobSummary, formatOracleSubmitResponse, type OracleReadinessStatus } from "../shared/job-observability-helpers.mjs";
@@ -62,6 +62,8 @@ import { isOracleProjectTrusted } from "./trust.js";
 import { getQueuePosition, promoteQueuedJobs, promoteQueuedJobsWithinAdmissionLock } from "./queue.js";
 import { resolveOracleProviderArchivePlan } from "./provider-capabilities.js";
 import { refreshOracleStatus } from "./poller.js";
+import { previewOracleResponse } from "./response-preview.js";
+import { AUTH_OUTPUT, CANCEL_OUTPUT, PREFLIGHT_OUTPUT, READ_OUTPUT, SUBMIT_OUTPUT, toJsonObject } from "./tool-output.js";
 import {
   allocateRuntime,
   assertOracleSubmitPrerequisites,
@@ -820,7 +822,56 @@ function buildOracleToolErrorResult(
       job: options?.job ? redactJobDetails(options.job, options.jobDetails) : undefined,
       error: errorDetails,
     },
+    structuredContent: toJsonObject({
+      ...errorDetails,
+      jobId: options?.job?.id,
+      status: options?.job?.status,
+    }),
   };
+}
+
+function buildOracleSubmitResult(job: OracleJob, archive: ArchiveCreationResult | undefined, queued: boolean) {
+  const queuePosition = queued ? getQueuePosition(job.id) : undefined;
+  const details = {
+    job: redactJobDetails(job, {
+      queue: buildOracleQueueSnapshot(job, queuePosition),
+      archiveBytes: archive?.archiveBytes,
+      initialArchiveBytes: archive?.initialArchiveBytes,
+      autoPrunedArchivePaths: archive?.autoPrunedPrefixes,
+    }),
+  };
+  return {
+    content: [{
+      type: "text" as const,
+      text: formatOracleSubmitResponse(job, {
+        autoPrunedPrefixes: details.job.autoPrunedArchivePaths,
+        queued,
+        queuePosition: queuePosition?.position,
+        queueDepth: queuePosition?.depth,
+      }),
+    }],
+    details,
+    structuredContent: toJsonObject({
+      jobId: job.id,
+      status: job.status,
+      provider: job.selection.provider,
+      preset: job.selection.preset,
+      mode: job.selection.mode,
+      queue: toJsonObject(details.job.queue),
+      workerPid: job.workerPid,
+      archivePath: job.archivePath,
+      archiveBytes: archive?.archiveBytes,
+      archiveFileCount: archive?.includedEntries.length,
+      responsePath: job.responsePath,
+      artifactsPath: details.job.artifactsPath,
+      followUpToJobId: job.followUpToJobId,
+      chatUrl: job.chatUrl,
+    }),
+  };
+}
+
+function buildOracleCancelOutput(job: OracleJob, cancelled: boolean) {
+  return toJsonObject({ jobId: job.id, status: job.status, cancelled, completedAt: job.completedAt });
 }
 
 type OraclePreflightDetails = {
@@ -979,12 +1030,19 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
       "Call oracle_preflight before doing expensive /oracle preparation. Pass provider='grok' when the user explicitly asks for Grok, followUpJobId for same-thread follow-ups from oracle-created jobs, or chatGptConversationId when the user explicitly provides an existing ChatGPT browser conversation id/URL. If ready is false, stop immediately and report the suggested next step instead of reading files or crafting archive inputs.",
     ],
     parameters: ORACLE_PREFLIGHT_PARAMS,
+    outputSchema: PREFLIGHT_OUTPUT,
     prepareArguments: (args) => prepareOracleProviderAliases(args, "oracle_preflight"),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       const details = await runOraclePreflight(ctx, params);
       return {
         content: [{ type: "text" as const, text: formatOraclePreflightResponse(details) }],
         details,
+        structuredContent: toJsonObject({
+          ...details,
+          session: toJsonObject(details.session),
+          auth: toJsonObject(details.auth),
+          error: details.error && toJsonObject(details.error),
+        }),
       };
     },
   });
@@ -1001,20 +1059,24 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
       "If oracle_auth itself fails, stop and report the failure instead of looping.",
     ],
     parameters: ORACLE_AUTH_PARAMS,
+    outputSchema: AUTH_OUTPUT,
     prepareArguments: (args) => prepareOracleProviderAliases(args, "oracle_auth"),
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       try {
         const projectCwd = getProjectId(ctx.cwd);
         const baseConfig = loadOracleConfig(projectCwd, { projectConfigTrustCwd: ctx.cwd, projectConfigTrusted: isOracleProjectTrusted(ctx) });
         const provider = normalizeOracleProvider(params.provider, baseConfig.defaults.provider, "oracle_auth");
-        const message = await runOracleAuthBootstrap(authWorkerPath, projectCwd, provider, { projectConfigTrustCwd: ctx.cwd, projectConfigTrusted: isOracleProjectTrusted(ctx) });
+        const { outcome, message } = await runOracleAuthBootstrap(authWorkerPath, projectCwd, provider, { projectConfigTrustCwd: ctx.cwd, projectConfigTrusted: isOracleProjectTrusted(ctx) });
+        const details = {
+          refreshed: true,
+          provider,
+          authSeedProfileDir: resolveOracleConfigForProvider(baseConfig, provider).browser.authSeedProfileDir,
+        };
+        const structuredContent: JsonObject = outcome === "cookie_imported" ? { ...details, message } : { outcome, provider, message };
         return {
           content: [{ type: "text" as const, text: message }],
-          details: {
-            refreshed: true,
-            provider,
-            authSeedProfileDir: resolveOracleConfigForProvider(baseConfig, provider).browser.authSeedProfileDir,
-          },
+          details,
+          structuredContent,
         };
       } catch (error) {
         return buildOracleToolErrorResult("oracle_auth", error, {});
@@ -1035,12 +1097,14 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
       "Use context-rich archives when they fit; use files='.' for broad repo-wide asks. Default exclusions already skip common bulky outputs and obvious credentials/private data. Directory expansion also skips Git-ignored files when Git can list the worktree.",
       "Pass chatGptConversationId only when the user explicitly provides an existing ChatGPT conversation id/URL; otherwise omit it for a fresh thread.",
       "If auth is stale, call oracle_auth at most once before retrying. If oracle_auth fails, stop and report it.",
-      "If details.error.code is 'archive_too_large', retry once with a smaller archive using the reported size/pruning details; do not loop.",
-      "If details.error.code is 'submit_aborted', the caller cancelled; do not resubmit unless asked.",
+      "Read the failure code at result.code in codemode or at details.error.code in ordinary tool results.",
+      "If the failure code is 'archive_too_large', retry once with a smaller archive using the reported size/pruning details; do not loop.",
+      "If the failure code is 'submit_aborted', the caller cancelled; do not resubmit unless asked.",
       "After a successful or queued oracle_submit, stop and report only the dispatch summary. Do not keep working while the oracle job runs, and do not poll; if the user later asks for status, call oracle_read with the returned jobId.",
       "For ChatGPT, use preset only when the user requests model control; otherwise omit it. For Grok, pass provider='grok' and omit preset.",
     ],
     parameters: ORACLE_SUBMIT_PARAMS,
+    outputSchema: SUBMIT_OUTPUT,
     prepareArguments: prepareOracleSubmitArguments,
     async execute(_toolCallId, params, signal, _onUpdate, ctx) {
       let stage: OracleSubmitStage = "validating";
@@ -1209,29 +1273,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
           }, { signal });
           if (!job || !archive) throw new Error(`Oracle submission ${jobId} did not persist job metadata durably`);
           if (ctx.hasUI) refreshOracleStatus(ctx);
-
-          const queuePosition = queued ? getQueuePosition(job.id) : undefined;
-          return {
-            content: [
-              {
-                type: "text",
-                text: formatOracleSubmitResponse(job, {
-                  autoPrunedPrefixes: archive.autoPrunedPrefixes,
-                  queued,
-                  queuePosition: queuePosition?.position,
-                  queueDepth: queuePosition?.depth,
-                }),
-              },
-            ],
-            details: {
-              job: redactJobDetails(job, {
-                queue: buildOracleQueueSnapshot(job, queuePosition),
-                archiveBytes: archive.archiveBytes,
-                initialArchiveBytes: archive.initialArchiveBytes,
-                autoPrunedArchivePaths: archive.autoPrunedPrefixes,
-              }),
-            },
-          };
+          return buildOracleSubmitResult(job, archive, queued);
         } catch (error) {
           // Once a job exists, the pre-handoff catch handles abort; an abort after spawn
           // or queued commit must not recategorize the outcome.
@@ -1239,50 +1281,11 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
           let latest = job ? readJob(job.id) : undefined;
           if (latest?.status === "queued" && queuedSubmissionDurable) {
             if (ctx.hasUI) refreshOracleStatus(ctx);
-            const queuePosition = getQueuePosition(latest.id);
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: formatOracleSubmitResponse(latest, {
-                    autoPrunedPrefixes: archive?.autoPrunedPrefixes ?? [],
-                    queued: true,
-                    queuePosition: queuePosition?.position,
-                    queueDepth: queuePosition?.depth,
-                  }),
-                },
-              ],
-              details: {
-                job: redactJobDetails(latest, {
-                  queue: buildOracleQueueSnapshot(latest, queuePosition),
-                  archiveBytes: archive?.archiveBytes,
-                  initialArchiveBytes: archive?.initialArchiveBytes,
-                  autoPrunedArchivePaths: archive?.autoPrunedPrefixes,
-                }),
-              },
-            };
+            return buildOracleSubmitResult(latest, archive, true);
           }
           if (workerSpawned && latest && hasDurableWorkerHandoff(latest)) {
             if (ctx.hasUI) refreshOracleStatus(ctx);
-            return {
-              content: [
-                {
-                  type: "text",
-                  text: formatOracleSubmitResponse(latest, {
-                    autoPrunedPrefixes: archive?.autoPrunedPrefixes ?? [],
-                    queued: false,
-                  }),
-                },
-              ],
-              details: {
-                job: redactJobDetails(latest, {
-                  queue: buildOracleQueueSnapshot(latest),
-                  archiveBytes: archive?.archiveBytes,
-                  initialArchiveBytes: archive?.initialArchiveBytes,
-                  autoPrunedArchivePaths: archive?.autoPrunedPrefixes,
-                }),
-              },
-            };
+            return buildOracleSubmitResult(latest, archive, false);
           }
           if (spawnedWorker) {
             await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.startedAt).catch(() => undefined);
@@ -1327,6 +1330,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
     promptGuidelines: ["Use oracle_read when the user asks for saved status, output, or artifacts. Use action=recollect only for a completed job's reply or a timed-out ChatGPT chat reply whose prompt was accepted; it never submits or regenerates a response. Timed-out Deep Research and Grok recollection are unsupported.",
       "Only complete together with recollectionCompletionVerifiedAt means a verified recollection; a failed job can name a response file from an attempt that did not commit."],
     parameters: ORACLE_READ_PARAMS,
+    outputSchema: READ_OUTPUT,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       try {
         const job = readJobForProject(params.jobId, params.projectId ?? getProjectId(ctx.cwd));
@@ -1359,7 +1363,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         let responseAvailable = false;
         try {
           const response = await readFile(current.responsePath || "", "utf8");
-          responsePreview = response.slice(0, 4000);
+          responsePreview = previewOracleResponse(response);
           responseLength = response.length;
           responseAvailable = true;
         } catch {
@@ -1367,13 +1371,20 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         }
 
         const queuePosition = current.status === "queued" ? getQueuePosition(current.id) : undefined;
+        const details = {
+          job: redactJobDetails(current, {
+            queue: buildOracleQueueSnapshot(current, queuePosition),
+            responsePreview,
+            responseAvailable,
+          }),
+        };
         return {
           content: [
             {
               type: "text",
               text: formatOracleJobSummary(current, {
                 queuePosition,
-                artifactsPath: `${getJobDir(current.id)}/artifacts`,
+                artifactsPath: details.job.artifactsPath,
                 responsePreview,
                 responseLength,
                 responseAvailable,
@@ -1381,13 +1392,32 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               }),
             },
           ],
-          details: {
-            job: redactJobDetails(current, {
-              queue: buildOracleQueueSnapshot(current, queuePosition),
-              responsePreview,
-              responseAvailable,
-            }),
-          },
+          details,
+          structuredContent: toJsonObject({
+            jobId: current.id,
+            status: current.status,
+            phase: current.phase,
+            provider: current.selection?.provider,
+            preset: current.selection?.preset,
+            mode: current.selection?.mode,
+            queue: toJsonObject(details.job.queue),
+            chatUrl: current.chatUrl,
+            responsePath: current.responsePath,
+            responseAvailable,
+            responseText: responsePreview,
+            responseTruncated: (responseLength ?? 0) > (responsePreview?.length ?? 0),
+            artifactsPath: details.job.artifactsPath,
+            artifactPaths: current.artifactPaths,
+            promptSendState: current.promptSendState,
+            collectionStatus: current.collectionStatus,
+            collectionRequiredMissing: current.collectionRequiredMissing,
+            collectionOptionalMissing: current.collectionOptionalMissing,
+            recollectionNeeded: current.recollectionNeeded,
+            recollectionCompletionVerifiedAt: current.recollectionCompletionVerifiedAt,
+            workerLogPath: current.workerLogPath,
+            error: current.error,
+            errorCode: current.errorCode,
+          }),
         };
       } catch (error) {
         return buildOracleToolErrorResult("oracle_read", error, params);
@@ -1402,6 +1432,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
     promptSnippet: "Cancel a queued or active oracle background job by job id.",
     promptGuidelines: ["Use oracle_cancel only when the user explicitly asks to stop a queued or active oracle job."],
     parameters: ORACLE_CANCEL_PARAMS,
+    outputSchema: CANCEL_OUTPUT,
     async execute(_toolCallId, params, _signal, _onUpdate, ctx) {
       try {
         const job = readJob(params.jobId);
@@ -1412,6 +1443,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
           return {
             content: [{ type: "text", text: `Oracle job ${job.id} is not cancellable (${job.status}).` }],
             details: { job: redactJobDetails(job, { queue: buildOracleQueueSnapshot(job, job.status === "queued" ? getQueuePosition(job.id) : undefined) }) },
+            structuredContent: buildOracleCancelOutput(job, false),
           };
         }
 
@@ -1423,6 +1455,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         return {
           content: [{ type: "text", text: formatOracleCancelOutcome(cancelled) }],
           details: { job: redactJobDetails(cancelled, { queue: buildOracleQueueSnapshot(cancelled, cancelled.status === "queued" ? getQueuePosition(cancelled.id) : undefined) }) },
+          structuredContent: buildOracleCancelOutput(cancelled, cancelled.status === "cancelled"),
         };
       } catch (error) {
         return buildOracleToolErrorResult("oracle_cancel", error, params);

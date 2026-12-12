@@ -28,6 +28,7 @@ import {
 import { getQueuePosition, promoteQueuedJobs } from "./queue.js";
 import { refreshOracleStatus } from "./poller.js";
 import { isLockTimeoutError, withGlobalReconcileLock } from "./locks.js";
+import { previewOracleResponse } from "./response-preview.js";
 import { getProjectId } from "./runtime.js";
 
 async function summarizeJob(jobId: string, options?: { responsePreview?: boolean }): Promise<string> {
@@ -40,7 +41,7 @@ async function summarizeJob(jobId: string, options?: { responsePreview?: boolean
   if (options?.responsePreview && responseAvailable && job.responsePath) {
     try {
       const response = await readFile(job.responsePath, "utf8");
-      responsePreview = response.slice(0, 4000);
+      responsePreview = previewOracleResponse(response);
       responseLength = response.length;
     } catch {
       responsePreview = undefined;
@@ -149,8 +150,8 @@ export function registerOracleCommands(pi: ExtensionAPI, authWorkerPath: string,
         const provider = parseOracleAuthProvider(args);
         const providerLabel = provider === "grok" ? "Grok" : provider === "chatgpt" ? "ChatGPT" : "configured provider";
         emitCommandOutput(pi, ctx, `Syncing ${providerLabel} cookies from the configured local browser profile into the oracle auth seed profile…`, "info");
-        const result = await runOracleAuthBootstrap(authWorkerPath, ctx.cwd, provider, { projectConfigTrusted: isOracleProjectTrusted(ctx) });
-        emitCommandOutput(pi, ctx, result, "info");
+        const { message } = await runOracleAuthBootstrap(authWorkerPath, ctx.cwd, provider, { projectConfigTrusted: isOracleProjectTrusted(ctx) });
+        emitCommandOutput(pi, ctx, message, "info");
       } catch (error) {
         emitCommandOutput(pi, ctx, error instanceof Error ? error.message : String(error), "warning");
       }
