@@ -28,6 +28,7 @@ import {
 import { getQueuePosition, promoteQueuedJobs } from "./queue.js";
 import { refreshOracleStatus } from "./poller.js";
 import { isLockTimeoutError, withGlobalReconcileLock } from "./locks.js";
+import { previewOracleResponse } from "./response-preview.js";
 import { getProjectId } from "./runtime.js";
 
 async function summarizeJob(jobId: string, options?: { responsePreview?: boolean }): Promise<string> {
@@ -40,7 +41,7 @@ async function summarizeJob(jobId: string, options?: { responsePreview?: boolean
   if (options?.responsePreview && responseAvailable && job.responsePath) {
     try {
       const response = await readFile(job.responsePath, "utf8");
-      responsePreview = response.slice(0, 4000);
+      responsePreview = previewOracleResponse(response);
       responseLength = response.length;
     } catch {
       responsePreview = undefined;

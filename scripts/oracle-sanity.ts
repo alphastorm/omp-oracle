@@ -1193,7 +1193,10 @@ async function testOraclePreflightReportsBlockingReadinessStates(): Promise<void
     await writeFile(configPath, `${JSON.stringify({ browser: { authSeedProfileDir: defaultSeedDir } }, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
     await mkdir(defaultSeedDir, { recursive: true, mode: 0o700 });
     await writeFile(join(defaultSeedDir, ".oracle-seed-generation"), `${new Date().toISOString()}\n`, { mode: 0o600 });
-    const readyResult = await preflightTool.execute!("oracle-preflight-ready", {}, undefined, () => { }, persistedCtx) as { content?: unknown; details?: unknown };
+    const readyResult = await preflightTool.execute!("oracle-preflight-ready", {}, undefined, () => { }, persistedCtx) as { content?: unknown; details?: unknown; structuredContent?: unknown };
+    const readyOutput = asRecord(readyResult.structuredContent);
+    assert(Check(preflightTool.outputSchema as TSchema, readyOutput) && readyOutput?.ready === true
+      && asRecord(readyOutput.auth)?.seedProfileDir === defaultSeedDir, "ready preflight should return a conforming result with the active auth seed");
     const readyText = String(asRecord(Array.isArray(readyResult.content) ? readyResult.content[0] : undefined)?.text ?? "");
     const readyDetails = asRecord(readyResult.details);
     const readyAuth = asRecord(readyDetails?.auth);
@@ -1298,7 +1301,11 @@ async function testOracleAuthToolRefreshesSeedProfile(): Promise<void> {
 
   try {
     process.env.PI_CODING_AGENT_DIR = agentDir;
-    const result = await authTool.execute!("oracle-auth-refresh", {}, undefined, () => { }, createExtensionCtx({ getSessionFile: () => undefined } as import("@earendil-works/pi-coding-agent").ExtensionContext["sessionManager"], createUiStub())) as { content?: unknown; details?: unknown };
+    const result = await authTool.execute!("oracle-auth-refresh", {}, undefined, () => { }, createExtensionCtx({ getSessionFile: () => undefined } as import("@earendil-works/pi-coding-agent").ExtensionContext["sessionManager"], createUiStub())) as { content?: unknown; details?: unknown; structuredContent?: unknown };
+    const authOutput = asRecord(result.structuredContent);
+    assert(Check(authTool.outputSchema as TSchema, authOutput) && authOutput?.refreshed === true
+      && authOutput.authSeedProfileDir === seedDir && String(authOutput.message).includes("Auth refreshed via fake worker"),
+    "auth refresh should return the configured seed directory and bootstrap message in its structured result");
     const text = Array.isArray(result.content) ? asRecord(result.content[0])?.text : undefined;
     const details = asRecord(result.details);
     assert(typeof text === "string" && text.includes("Auth refreshed via fake worker"), "oracle auth tool should return the shared auth-bootstrap worker output");
@@ -1811,7 +1818,7 @@ async function testOracleToolResultsExposeStructuredJobDetails(config: OracleCon
       undefined,
       () => { },
       ctx,
-    )) as { details?: unknown };
+    )) as { details?: unknown; structuredContent?: unknown };
     const submitDetails = asRecord(submitResult.details);
     const submittedJob = asRecord(submitDetails?.job);
     const submitQueue = asRecord(submittedJob?.queue);
@@ -1826,21 +1833,31 @@ async function testOracleToolResultsExposeStructuredJobDetails(config: OracleCon
     assert(typeof submitQueue?.position === "number" && typeof submitQueue?.depth === "number", "oracle submit queued details should expose queue position and depth");
     assert(typeof submitLastEvent?.message === "string" && typeof submitLastEvent?.source === "string", "oracle submit should expose a structured lastEvent object");
     queuedId = String(submittedJob.id);
+    const submitOutput = asRecord(submitResult.structuredContent);
+    assert(Check(submitTool.outputSchema as TSchema, submitOutput) && submitOutput?.jobId === queuedId
+      && submitOutput.status === "queued" && submitOutput.preset === "instant"
+      && !("workerPid" in submitOutput), "queued submit should return a conforming job receipt without a worker PID");
 
-    const readResult = await readTool.execute!("oracle-read-details-test", { jobId: queuedId }, undefined, () => { }, ctx) as { details?: unknown };
+    const readResult = await readTool.execute!("oracle-read-details-test", { jobId: queuedId }, undefined, () => { }, ctx) as { details?: unknown; structuredContent?: unknown };
     const readJobDetails = asRecord(asRecord(readResult.details)?.job);
     const readQueue = asRecord(readJobDetails?.queue);
     assert(readJobDetails?.id === queuedId, "oracle read should preserve the same job.id in structured details");
     assert(typeof readJobDetails?.artifactsPath === "string", "oracle read should include artifactsPath in structured details");
     assert(readQueue?.queued === true, "oracle read should preserve structured queue metadata");
     assert(typeof readJobDetails?.responseAvailable === "boolean", "oracle read should report responseAvailable in structured details");
+    const readOutput = asRecord(readResult.structuredContent);
+    assert(Check(readTool.outputSchema as TSchema, readOutput) && readOutput?.responseAvailable === false
+      && readOutput.responseTruncated === false && !("responseText" in readOutput), "queued read should distinguish an unavailable response from a truncated one");
 
-    const cancelResult = await cancelTool.execute!("oracle-cancel-details-test", { jobId: queuedId }, undefined, () => { }, ctx) as { details?: unknown };
+    const cancelResult = await cancelTool.execute!("oracle-cancel-details-test", { jobId: queuedId }, undefined, () => { }, ctx) as { details?: unknown; structuredContent?: unknown };
     const cancelledJobDetails = asRecord(asRecord(cancelResult.details)?.job);
     const cancelQueue = asRecord(cancelledJobDetails?.queue);
     assert(cancelledJobDetails?.id === queuedId, "oracle cancel should return structured job details for the cancelled job");
     assert(cancelledJobDetails?.status === "cancelled", "oracle cancel should expose the cancelled job status in structured details");
     assert(cancelQueue?.queued === false, "oracle cancel should update queue.queued once the job is cancelled");
+    const cancelOutput = asRecord(cancelResult.structuredContent);
+    assert(Check(cancelTool.outputSchema as TSchema, cancelOutput) && cancelOutput?.jobId === queuedId
+      && cancelOutput.status === "cancelled" && cancelOutput.cancelled === true, "cancel should return a conforming receipt for the cancelled job");
   } finally {
     if (blockingId) {
       const blockingJob = readJob(blockingId);
