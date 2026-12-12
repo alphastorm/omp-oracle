@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import childProcess, { spawn } from "node:child_process";
 import { once } from "node:events";
-import fsPromises, { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,16 +14,10 @@ test("idle polls release dead sessions' targets and read no process table until 
     PI_CODING_AGENT_DIR: join(root, "agent"), AGENT_BROWSER_PATH: join(root, "unused-browser") });
   const tableReads: string[] = [];
   const original = childProcess.execFile;
-  const originalReadFile = fsPromises.readFile;
   childProcess.execFile = ((file: string, args: readonly string[], ...rest: unknown[]) => {
     if (file === "ps") tableReads.push(args.at(-1) ?? "");
     return Reflect.apply(original, childProcess, [file, args, ...rest]);
   }) as typeof original;
-  fsPromises.readFile = ((file: unknown, ...args: unknown[]) => {
-    const pid = typeof file === "string" ? /^\/proc\/(\d+)\/stat$/.exec(file)?.[1] : undefined;
-    if (pid) tableReads.push(pid);
-    return Reflect.apply(originalReadFile, fsPromises, [file, ...args]);
-  }) as typeof originalReadFile;
   syncBuiltinESMExports();
   // These modules capture env and built-in bindings at load time, so static imports cannot isolate this test.
   const poller = await import("../extensions/oracle/lib/poller.ts");
@@ -31,12 +25,10 @@ test("idle polls release dead sessions' targets and read no process table until 
   const { listLeaseMetadata, writeLeaseMetadata } = await import("../extensions/oracle/lib/locks.ts");
   const { DEFAULT_CONFIG } = await import("../extensions/oracle/lib/config.ts");
   const { getProjectId } = await import("../extensions/oracle/lib/runtime.ts");
-  const { readLegacyProcessStartedAt, readProcessStartedAt } = await import("../extensions/oracle/shared/process-helpers.mjs");
   const { createPiHarness, createPollerCtx, createPersistedSessionManager, createTerminalJob } = await import("./oracle-sanity-support.ts");
   const other = spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] });
   t.after(async () => {
     childProcess.execFile = original;
-    fsPromises.readFile = originalReadFile;
     syncBuiltinESMExports();
     if (other.exitCode === null && other.signalCode === null) { const exited = once(other, "exit"); other.kill(); await exited; }
     await rm(root, { recursive: true, force: true });
@@ -52,12 +44,9 @@ test("idle polls release dead sessions' targets and read no process table until 
 
   // Another live session of this project holds a wake-up target; the first scan learns this host's own identity.
   const projectId = getProjectId(root);
-  const otherStartedAt = readProcessStartedAt(other.pid);
-  assert.ok(otherStartedAt);
-  const otherLegacyStartedAt = readLegacyProcessStartedAt(other.pid);
+  const otherStartedAt = childProcess.execFileSync("ps", ["-o", "lstart=", "-p", String(other.pid)], { encoding: "utf8" }).trim();
   await writeLeaseMetadata("wakeup-target", "other-live-session", { leaseKey: "other-live-session", projectId, sessionId: otherSessionFile,
-    processPid: other.pid, processStartedAt: otherLegacyStartedAt,
-    processIdentity: { pid: other.pid, legacyStartedAt: otherLegacyStartedAt, startedAt: otherStartedAt }, updatedAt: new Date().toISOString() });
+    processPid: other.pid, processStartedAt: otherStartedAt, updatedAt: new Date().toISOString() });
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
   // A session that died without releasing its target, recorded without a start time, is released by the next idle poll.
   const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });

@@ -10,17 +10,15 @@ import {
   compareQueuedOracleJobs,
   hasDurableWorkerHandoff,
   isQueuedOracleJob,
-  mergeWorkerHandoff,
   runQueuedJobPromotionPass,
-  spawnOracleWorker,
 } from "../shared/job-coordination-helpers.mjs";
 import { transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
 import { loadOracleConfig } from "./config.js";
 import { withLock } from "./locks.js";
-import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, shouldRemoveJobArchive, updateJob, type OracleJob } from "./jobs.js";
+import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, shouldRemoveJobArchive, spawnWorker, terminateWorkerPid, updateJob, type OracleJob } from "./jobs.js";
 import { cleanupRuntimeArtifacts, releaseRuntimeLease, tryAcquireConversationLease, tryAcquireRuntimeLease } from "./runtime.js";
 import { sharedBrowserCleanupFields } from "../shared/managed-browser-helpers.mjs";
-import { primeProcessStartedAt, terminateTrackedProcess } from "../shared/process-helpers.mjs";
+import { primeProcessStartedAt } from "../shared/process-helpers.mjs";
 
 export interface OracleQueuePosition {
   position: number;
@@ -31,7 +29,7 @@ export interface PromoteQueuedJobsOptions {
   workerPath: string;
   source: string;
   lockTimeoutMs?: number;
-  spawnWorkerFn?: typeof spawnOracleWorker;
+  spawnWorkerFn?: typeof spawnWorker;
 }
 
 function isQueuedJob(job: OracleJob | undefined): job is OracleJob {
@@ -73,7 +71,7 @@ async function failQueuedPromotion(job: OracleJob, message: string, at: string):
 }
 
 export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueuedJobsOptions): Promise<{ promotedJobIds: string[] }> {
-  const spawnWorkerFn = options.spawnWorkerFn ?? spawnOracleWorker;
+  const spawnWorkerFn = options.spawnWorkerFn ?? spawnWorker;
 
   return runQueuedJobPromotionPass<OracleJob, Awaited<ReturnType<typeof spawnWorkerFn>>>({
     listQueuedJobs,
@@ -115,12 +113,19 @@ export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueue
     },
     spawnWorker: async (job) => spawnWorkerFn(options.workerPath, job.id),
     persistWorker: async (job, worker) => {
-      await updateJob(job.id, (latest) => mergeWorkerHandoff(latest, worker));
+      await updateJob(job.id, (latest) => ({
+        ...latest,
+        workerPid: worker.pid,
+        workerNonce: worker.nonce,
+        workerStartedAt: worker.startedAt,
+      }));
     },
     hasDurableWorkerHandoff,
     isTerminalJob: isTerminalOracleJob,
     failQueuedPromotion,
-    terminateSpawnedWorker: (worker) => terminateTrackedProcess(worker.pid, worker.startedAt),
+    terminateSpawnedWorker: async (worker) => {
+      await terminateWorkerPid(worker.pid, worker.startedAt);
+    },
     cleanupAfterFailure: async ({ job, at, spawnedWorker, runtimeLeaseAcquired, conversationLeaseAcquired }) => {
       const cleanupReport = await cleanupRuntimeArtifacts({
         runtimeId: runtimeLeaseAcquired ? job.runtimeId : undefined,

@@ -1,21 +1,19 @@
 // Purpose: Provide shared oracle job coordination helpers for admission control, lease metadata, and queued promotion orchestration.
 // Responsibilities: Normalize queue ordering, derive lease metadata, detect durable handoff/admission blockers, and run a single queued-promotion pass.
-// Scope: Shared worker identity and coordination; filesystem mutations remain in injected callbacks.
+// Scope: Pure coordination/state-machine logic only; filesystem I/O and job persistence remain in injected callbacks.
 // Usage: Imported by lib/queue.ts, lib/runtime.ts, lib/jobs.ts, and worker/run-job.mjs to keep concurrency semantics aligned.
 // Invariants/Assumptions: Queued jobs have durable ids/archive paths, and callers provide side-effect callbacks that preserve atomic job updates.
 
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { spawnDetachedNodeProcess, terminateTrackedProcess, trackedProcessState } from "./process-helpers.mjs";
+import { isTrackedProcessAlive } from "./process-helpers.mjs";
 
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleAdmissionBlockingJobLike} OracleAdmissionBlockingJobLike */
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleConversationLeaseMetadataLike} OracleConversationLeaseMetadataLike */
+/** @typedef {import("./job-coordination-helpers.d.mts").OracleDurableWorkerHandoffJobLike} OracleDurableWorkerHandoffJobLike */
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleRuntimeLeaseMetadataLike} OracleRuntimeLeaseMetadataLike */
-/** @typedef {import("./job-coordination-helpers.d.mts").OracleSpawnedWorker} OracleSpawnedWorker */
-/** @typedef {import("./job-coordination-helpers.d.mts").OracleWorkerIdentity} OracleWorkerIdentity */
 
 /**
- * @param {{ status?: string } | undefined} job
+ * @param {OracleDurableWorkerHandoffJobLike | undefined} job
  * @returns {boolean}
  */
 export function isQueuedOracleJob(job) {
@@ -42,104 +40,34 @@ export function compareQueuedOracleJobs(left, right) {
 }
 
 /**
- * @param {{ status?: string; workerPid?: number } | undefined} job
+ * @param {OracleDurableWorkerHandoffJobLike | undefined} job
  * @returns {boolean}
  */
 export function hasDurableWorkerHandoff(job) {
-  return Boolean(job?.workerPid && job.status !== "queued");
-}
-
-/** @param {string} workerPath @param {string} jobId @returns {Promise<OracleSpawnedWorker>} */
-export async function spawnOracleWorker(workerPath, jobId) {
-  const nonce = randomUUID();
-  return { ...await spawnDetachedNodeProcess(workerPath, [jobId, nonce]), nonce };
-}
-
-/**
- * Older recollectors spread the record before replacing these three owner fields.
- * Match the session name too: PID and a second-resolution legacy token can collide.
- * @param {OracleWorkerIdentity & { runtimeSessionName?: string }} job
- */
-export function boundWorkerIdentity(job) {
-  const identity = job.workerIdentity;
-  if (job.workerPid !== undefined && identity?.pid === job.workerPid &&
-    identity.legacyStartedAt === job.workerStartedAt &&
-    identity.runtimeSessionName === job.runtimeSessionName) return identity;
-}
-
-/**
- * A worker can publish its identity before the launcher observes it. Retain that identity
- * when the launcher could not read the process table, and never overwrite another owner.
- * @template {OracleWorkerIdentity & { runtimeSessionName: string }} TJob
- * @param {TJob} job
- * @param {OracleSpawnedWorker} worker
- * @returns {TJob & OracleWorkerIdentity}
- */
-export function mergeWorkerHandoff(job, worker) {
-  const existing = boundWorkerIdentity(job);
-  if ((job.workerPid !== undefined && job.workerPid !== worker.pid) ||
-    (existing?.nonce && worker.nonce && existing.nonce !== worker.nonce)) {
-    throw new Error("Another worker already owns the oracle job");
-  }
-  const legacyStartedAt = (job.workerPid === worker.pid ? job.workerStartedAt : undefined) ?? worker.legacyStartedAt;
-  return {
-    ...job,
-    workerPid: worker.pid,
-    workerStartedAt: legacyStartedAt,
-    workerIdentity: {
-      pid: worker.pid,
-      legacyStartedAt,
-      runtimeSessionName: job.runtimeSessionName,
-      startedAt: existing?.startedAt ?? worker.startedAt,
-      nonce: existing?.nonce ?? worker.nonce,
-    },
-  };
-}
-
-/**
- * Don't confuse a pre-launch record with an older worker that advanced without its PID.
- * New workers cannot touch runtime resources until they have recorded their ownership.
- * @param {OracleAdmissionBlockingJobLike} job
- */
-function workerMayHaveStarted(job) {
-  return Boolean(job.workerStartedAt ||
-    (Array.isArray(job.lifecycleEvents) && job.lifecycleEvents.some((event) => event?.source === "oracle:worker")));
-}
-
-/**
- * @param {OracleAdmissionBlockingJobLike} job
- * @param {typeof trackedProcessState} [readState]
- * @returns {ReturnType<typeof trackedProcessState>}
- */
-export function jobWorkerState(job, readState = trackedProcessState) {
-  if (job.workerPid === undefined) return workerMayHaveStarted(job) ? "unknown" : "dead";
-  return readState(job.workerPid, boundWorkerIdentity(job)?.startedAt);
-}
-
-/** @param {OracleAdmissionBlockingJobLike} job @returns {Promise<boolean>} */
-export async function terminateJobWorker(job) {
-  if (job.workerPid === undefined) return !workerMayHaveStarted(job);
-  return terminateTrackedProcess(job.workerPid, boundWorkerIdentity(job)?.startedAt);
+  if (!job || job.status === "queued") return false;
+  if (job.workerPid) return true;
+  return false;
 }
 
 /**
  * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {typeof trackedProcessState} [readState]
+ * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
  * @returns {boolean}
  */
-export function hasAdmissionBlockingWorker(job, readState = trackedProcessState) {
-  return job !== undefined && jobWorkerState(job, readState) !== "dead";
+export function hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
+  if (!job?.workerPid) return false;
+  return isTrackedProcessAliveFn(job.workerPid, job.workerStartedAt);
 }
 
 /**
  * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {typeof trackedProcessState} [readState]
+ * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
  * @returns {boolean}
  */
-export function jobBlocksAdmission(job, readState = trackedProcessState) {
+export function jobBlocksAdmission(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
   return ["preparing", "submitted", "waiting"].includes(String(job?.status || "")) ||
     job?.cleanupPending === true ||
-    hasAdmissionBlockingWorker(job, readState);
+    hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn);
 }
 
 /**
@@ -225,7 +153,9 @@ export async function runQueuedJobPromotionPass(options) {
         await options.onDurableHandoff?.(queuedJob, latest);
         continue;
       }
-      if (spawnedWorker && !await options.terminateSpawnedWorker(spawnedWorker)) break;
+      if (spawnedWorker) {
+        await options.terminateSpawnedWorker(spawnedWorker).catch(() => undefined);
+      }
       if (latest && !options.isTerminalJob(latest)) {
         await options.failQueuedPromotion(latest, message, promotedAt);
       }

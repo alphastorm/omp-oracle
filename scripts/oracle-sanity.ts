@@ -56,13 +56,11 @@ import {
 import { buildAccountChooserCandidateLabels, classifyChatAuthPage, normalizeLoginProbeResult } from "../extensions/oracle/worker/auth-flow-helpers.mjs";
 import { composerFileEntryCount, conversationIdFromUrl, isConversationPathUrl, nextMissingTurnState, nextStableValueState, nextStaleStopState, providerSendAccepted, resolveStableConversationUrlCandidate, stripUrlQueryAndHash } from "../extensions/oracle/worker/chatgpt-flow-helpers.mjs";
 import {
-    boundWorkerIdentity,
     buildConversationLeaseMetadata,
     buildRuntimeLeaseMetadata,
     compareQueuedOracleJobs,
     hasAdmissionBlockingWorker,
     jobBlocksAdmission,
-    mergeWorkerHandoff,
     runQueuedJobPromotionPass,
 } from "../extensions/oracle/shared/job-coordination-helpers.mjs";
 import {
@@ -96,8 +94,7 @@ import {
     scrubSweetCookieSafeStoragePasswordEnv,
     sweetCookieSafeStoragePasswordScrubbedEnv,
 } from "../extensions/oracle/shared/browser-profile-helpers.mjs";
-import { closeAgentBrowserSession, runCommand, spawnDetachedNodeProcess, terminateTrackedProcess, trackedProcessState, waitForProcessStartedAt } from "../extensions/oracle/shared/process-helpers.mjs";
-import type { TrackedProcessState } from "../extensions/oracle/shared/process-helpers.mjs";
+import { closeAgentBrowserSession, isTrackedProcessAlive, runCommand, spawnDetachedNodeProcess, terminateTrackedProcess } from "../extensions/oracle/shared/process-helpers.mjs";
 import {
     acquireLock as acquireWorkerStateLock,
     createLease as createWorkerStateLease,
@@ -180,6 +177,7 @@ import {
     waitForJobState,
     waitForPath,
     waitForPidExit,
+    waitForProcessStartedAtValue,
     writeActiveJob,
     writeExecutableScript
 } from "./oracle-sanity-support.ts";
@@ -2086,15 +2084,17 @@ async function testCleanupPendingRecoveryTerminatesStaleLiveWorker(config: Oracl
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "cleanup-pending live-worker recovery should expose a worker pid");
-  const holderStartedAt = await waitForProcessStartedAt(holderPid);
+  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
   const staleAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
 
   try {
     await updateJob(job.id, (current) => ({
-      ...mergeWorkerHandoff(current, { pid: holderPid, startedAt: holderStartedAt }),
+      ...current,
       cleanupPending: true,
       cleanupWarnings: ["stale warning"],
       conversationId,
+      workerPid: holderPid,
+      workerStartedAt: holderStartedAt,
       heartbeatAt: staleAt,
       completedAt: staleAt,
       phaseAt: staleAt,
@@ -2200,14 +2200,14 @@ async function testCleanupPendingReconcileSparesFreshRecollectionWorker(config: 
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "recollection live-worker sanity should expose a worker pid");
-  const holderStartedAt = await waitForProcessStartedAt(holderPid);
+  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
   const staleAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   try {
     // Exactly the worker's admission write (proven behaviorally in scripts/oracle-capture-proof.mjs)
     // on a job whose predecessor cleanup finished long ago.
     await updateJob(job.id, (current) => ({
-      ...current, ...mergeWorkerHandoff({ runtimeSessionName: `oracle-${randomUUID()}` }, { pid: holderPid, startedAt: holderStartedAt }),
-      completedAt: staleAt, phaseAt: staleAt, cleanupPending: true, heartbeatAt: new Date().toISOString(), lastCleanupAt: undefined,
+      ...current, completedAt: staleAt, phaseAt: staleAt, runtimeSessionName: `oracle-${randomUUID()}`,
+      workerPid: holderPid, workerStartedAt: holderStartedAt, cleanupPending: true, heartbeatAt: new Date().toISOString(), lastCleanupAt: undefined,
     }));
     const untouched = await reconcileStaleOracleJobs();
     assert(!untouched.some((entry) => entry.id === jobId), "reconcile must leave a fresh recollecting worker alone");
@@ -2291,7 +2291,7 @@ async function testOracleCleanRefusesTerminalJobsWithLiveWorkers(config: OracleC
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "oracle clean live-worker test should expose a worker pid");
-  const holderStartedAt = await waitForProcessStartedAt(holderPid);
+  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
 
   await mkdir(job.runtimeProfileDir, { recursive: true, mode: 0o700 });
   await acquireRuntimeLease(config, {
@@ -2311,9 +2311,11 @@ async function testOracleCleanRefusesTerminalJobsWithLiveWorkers(config: OracleC
     createdAt: new Date().toISOString(),
   });
   await updateJob(job.id, (current) => ({
-    ...mergeWorkerHandoff(current, { pid: holderPid, startedAt: holderStartedAt }),
+    ...current,
     cleanupPending: true,
     conversationId,
+    workerPid: holderPid,
+    workerStartedAt: holderStartedAt,
     heartbeatAt: new Date().toISOString(),
   }));
 
@@ -2346,10 +2348,12 @@ async function testStaleReconcileDoesNotOverwriteConcurrentCompletion(config: Or
   const worker = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 250)); setInterval(() => {}, 1000);"]);
   const workerPid = worker.pid;
   assert(workerPid !== undefined, "stale-race worker should expose a pid");
-  const workerStartedAt = await waitForProcessStartedAt(workerPid);
+  const workerStartedAt = await waitForProcessStartedAtValue(workerPid);
   const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   await updateJob(jobId, (job) => ({
-    ...mergeWorkerHandoff(job, { pid: workerPid, startedAt: workerStartedAt }),
+    ...job,
+    workerPid,
+    workerStartedAt,
     heartbeatAt: staleAt,
     submittedAt: staleAt,
   }));
@@ -2398,9 +2402,9 @@ async function testActiveCancellationDoesNotOverwriteCompletion(config: OracleCo
     assert(ready === "ready", "active-cancel worker should acknowledge startup");
     const workerPid = worker.pid;
     assert(workerPid !== undefined, "active-cancel worker should expose a pid");
-    const workerStartedAt = await waitForProcessStartedAt(workerPid);
+    const workerStartedAt = await waitForProcessStartedAtValue(workerPid);
     assert(workerStartedAt, "active-cancel worker should have a tracked process identity");
-    await updateJob(activeId, (job) => mergeWorkerHandoff(job, { pid: workerPid, startedAt: workerStartedAt }));
+    await updateJob(activeId, (job) => ({ ...job, workerPid, workerStartedAt }));
 
     // Hold the completion writer's job lock while cancellation takes admission.
     // A SIGTERM delay is not a barrier: Windows terminates the child outright,
@@ -2449,10 +2453,12 @@ async function testCancelReconcileRacePreservesIntentionalCancellation(config: O
   const worker = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 500)); setInterval(() => {}, 1000);"]);
   const workerPid = worker.pid;
   assert(workerPid !== undefined, "cancel-reconcile race worker should expose a pid");
-  const workerStartedAt = await waitForProcessStartedAt(workerPid);
+  const workerStartedAt = await waitForProcessStartedAtValue(workerPid);
   const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   await updateJob(activeId, (job) => ({
-    ...mergeWorkerHandoff(job, { pid: workerPid, startedAt: workerStartedAt }),
+    ...job,
+    workerPid,
+    workerStartedAt,
     heartbeatAt: staleAt,
     submittedAt: staleAt,
   }));
@@ -2538,7 +2544,7 @@ async function testQueueAdmissionPromotionAndCancellation(config: OracleConfig):
   const promotedJob = readJob(queuedId);
   assert(promotedJob?.status === "submitted", "promoted queued jobs should become submitted");
   assert(Boolean(promotedJob?.submittedAt), "promoted queued jobs should record submittedAt");
-  assert(boundWorkerIdentity(promotedJob)?.nonce === "sanity-promoted", "promotion should persist worker ownership");
+  assert(promotedJob?.workerNonce === "sanity-promoted", "promotion should persist worker metadata");
   assert(listLeaseMetadata<{ jobId: string }>("runtime").some((lease) => lease.jobId === queuedId), "promoted queued jobs should acquire runtime leases");
 
   await releaseRuntimeLease(promotedJob?.runtimeId);
@@ -2836,8 +2842,8 @@ async function testCancelToolAndCommandMessagesAreTruthful(config: OracleConfig)
     }
   };
 
-  const runPendingCase = async (kind: "tool" | "command") => {
-    const sessionFile = `/tmp/oracle-sanity-session-cancel-message-pending-${kind}-${randomUUID()}.jsonl`;
+  const runFailedCase = async (kind: "tool" | "command") => {
+    const sessionFile = `/tmp/oracle-sanity-session-cancel-message-failed-${kind}-${randomUUID()}.jsonl`;
     const activeId = await createJobForTest(config, cwd, sessionFile);
     const activeJob = readJob(activeId);
     assert(activeJob, "active cancellation message test job should exist");
@@ -2871,10 +2877,10 @@ async function testCancelToolAndCommandMessagesAreTruthful(config: OracleConfig)
 
     try {
       const message = kind === "tool"
-        ? (await cancelTool.execute!("oracle-cancel-message-pending-test", { jobId: activeId }, undefined, () => { }, ctx) as { content?: Array<{ text?: string }> }).content?.[0]?.text
+        ? (await cancelTool.execute!("oracle-cancel-message-failed-test", { jobId: activeId }, undefined, () => { }, ctx) as { content?: Array<{ text?: string }> }).content?.[0]?.text
         : (await cancelCommand.handler(activeId, ctx), ui.notifications.at(-1)?.message ?? pi.sentMessages.at(-1)?.content);
-      assert(readJob(activeId)?.status === "submitted", `${kind} should keep the job active while its worker cannot safely be stopped`);
-      assert(typeof message === "string" && message.includes("the worker could not be verified stopped"), `${kind} should report pending cancellation, not a terminal result`);
+      assert(readJob(activeId)?.status === "failed", `${kind} cancel message test should drive the job into failed status when worker termination is unsafe`);
+      assert(message === `Oracle job ${activeId} failed during cancellation.`, `${kind} cancel messaging should describe failed outcomes explicitly instead of claiming cancellation succeeded`);
     } finally {
       if (isPidAlive(stuckWorkerPid)) process.kill(stuckWorkerPid, "SIGKILL");
       await waitForPidExit(stuckWorkerPid);
@@ -2886,8 +2892,8 @@ async function testCancelToolAndCommandMessagesAreTruthful(config: OracleConfig)
   try {
     await runCancelledCase("tool");
     await runCancelledCase("command");
-    await runPendingCase("tool");
-    await runPendingCase("command");
+    await runFailedCase("tool");
+    await runFailedCase("command");
   } finally {
     await rm(fakeWorkerPath, { force: true });
   }
@@ -2935,7 +2941,6 @@ async function testCancelFailureDoesNotPromoteQueuedJobs(config: OracleConfig): 
       ...job,
       workerPid: stuckWorkerPid,
       workerStartedAt: "mismatched-start-time",
-      heartbeatAt: new Date(Date.now() - 10 * 60 * 1000).toISOString(),
     }));
 
     const queuedId = await createJobForTest(config, cwd, sessionFile, { initialState: "queued" });
@@ -2951,9 +2956,8 @@ async function testCancelFailureDoesNotPromoteQueuedJobs(config: OracleConfig): 
       }
 
       const cancelled = readJob(activeId);
-      assert(cancelled?.status === "submitted" && Boolean(cancelled.cancelRequestedAt), `${kind} cancellation should record intent without ending the live job`);
-      assert(!(await reconcileStaleOracleJobs()).some((job) => job.id === activeId), `${kind} reconciliation should not reap an unverified worker even with an old heartbeat`);
-      assert(isPidAlive(stuckWorkerPid), `${kind} cancellation and reconciliation should leave the worker alone`);
+      assert(cancelled?.status === "failed", `${kind} cancellation should fail when the worker pid cannot be safely terminated`);
+      assert(Boolean(cancelled?.cleanupWarnings?.length), `${kind} cancellation failure should retain cleanup warnings to keep runtime admission blocked`);
       assert(listLeaseMetadata<{ jobId: string }>("runtime").some((lease) => lease.jobId === activeId), `${kind} cancellation failure should retain the runtime lease until cleanup succeeds`);
       assert(readJob(queuedId)?.status === "queued", `${kind} cancellation should not promote queued jobs when the cancelled worker is still alive`);
     } finally {
@@ -3048,15 +3052,12 @@ async function testQueuedPromotionKillsWorkerWhenMetadataWriteFails(config: Orac
         });
         child.unref();
         spawnedPid = child.pid;
-        assert(spawnedPid !== undefined, "write-failure fixture should spawn a worker PID");
-        const startedAt = await waitForProcessStartedAt(spawnedPid);
-        assert(startedAt, "spawned fixture worker needs a verified identity before cleanup can stop it");
 
         const jobJsonPath = join(getJobDir(targetJobId), "job.json");
         await rename(jobJsonPath, `${jobJsonPath}.bak`);
         await mkdir(jobJsonPath, { recursive: true, mode: 0o700 });
 
-        return { pid: spawnedPid, nonce: "write-fail", startedAt };
+        return { pid: child.pid, nonce: "write-fail", startedAt: undefined };
       },
     });
 
@@ -3094,7 +3095,7 @@ async function testQueuedPromotionToleratesWorkerStateAdvance(config: OracleConf
   const promotedJob = readJob(queuedId);
   assert(promotedJob?.status === "waiting", "worker-advanced promoted jobs should preserve the worker-updated active status");
   assert(Boolean(promotedJob?.submittedAt), "worker-advanced promoted jobs should still record submittedAt");
-  assert(boundWorkerIdentity(promotedJob)?.nonce === "worker-race", "worker ownership should persist when the worker updates state first");
+  assert(promotedJob?.workerNonce === "worker-race", "worker metadata should still persist when the worker updates state first");
   assert(listLeaseMetadata<{ jobId: string }>("runtime").some((lease) => lease.jobId === queuedId), "worker-advanced promoted jobs should retain runtime leases");
 
   await releaseRuntimeLease(promotedJob?.runtimeId);
@@ -3855,10 +3856,16 @@ async function testOraclePinOnlySourceContracts(): Promise<void> {
   assert(extensionSource.includes('["print", "json", "rpc"].includes(ctx.mode)'), "oracle prompt fallback should keep print/json/rpc prompt-template expansion available");
   assert(workerSource.includes("waiting for send acceptance"), "worker should surface provider rate-limit modals after clicking send instead of reporting generic send acceptance failure");
   assert(workerSource.includes("clicking Retry once"), "worker should retry one response-delivery failure before failing");
+  assert(workerSource.includes("promoteQueuedJobsAfterCleanup"), "worker should promote queued jobs after cleanup for autonomous queue advancement");
   assert(sharedJobCoordinationSource.includes("Queued oracle archive is missing:"), "cleanup-driven promotion should fail queued jobs whose archive is missing");
   assert(!workerSource.includes("if (!existsSync(current.archivePath)) continue;"), "cleanup-driven promotion should not silently skip archive-missing queued jobs");
   assert(workerSource.includes('if (["complete", "failed", "cancelled"].includes(String(latest.status || ""))) return latest;'), "cleanup-driven promotion failure should mark killed jobs terminal even if they advanced beyond submitted");
+  assert(workerSource.includes("spawnDetachedNodeProcess"), "cleanup-driven worker promotion should capture worker start time through the shared detached-process helper");
+  assert(!workerSource.includes("workerStartedAt: undefined"), "cleanup-driven worker promotion should not drop worker start time metadata");
+  assert(sharedJobCoordinationSource.includes("if (job.workerPid) return true;"), "worker-side durable handoff checks should require a persisted pid");
+  assert(!sharedJobCoordinationSource.includes('if (job.status === "waiting") return true;'), "worker-side durable handoff checks should not trust phase alone without a persisted pid");
   assert(sharedLifecycleSource.includes("transitionOracleJobPhase"), "worker/extension lifecycle changes should flow through the shared lifecycle transition helper");
+  assert(workerSource.includes("await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.workerStartedAt)"), "cleanup-driven queued promotion should terminate spawned workers when metadata persistence fails");
   assert(workerSource.includes("cleanupWarnings = await cleanupRuntime(job);"), "cleanup-driven queued promotion should tear down runtime artifacts after spawned-worker failures");
   assert(workerSource.includes('["button", "radio", "menuitemradio"].includes(candidate.kind || "")'), "worker should accept radio-style model family controls in addition to button controls");
   assert(workerSource.includes('["button", "switch"].includes(candidate.kind || "")'), "worker should treat the auto-switch control as a switch in the current ChatGPT configure modal");
@@ -4467,16 +4474,13 @@ function testSharedJobCoordinationHelpers(): void {
   assert(conversationMetadata?.conversationId === "conversation-1", "shared conversation lease helpers should emit conversation metadata when a conversation id exists");
   assert(buildConversationLeaseMetadata({ id: "job-none", projectId: "/repo", sessionId: "/repo/.pi/session.jsonl" }, "2026-01-01T00:00:00.000Z") === undefined, "shared conversation lease helpers should skip jobs without a conversation id");
 
-  const readWorker = (_pid: number | undefined, startedAt: unknown): TrackedProcessState =>
-    startedAt === "alive" ? "alive" : startedAt === "stale" ? "dead" : "unknown";
-  const tracked = (startedAt: string) => mergeWorkerHandoff({ runtimeSessionName: "fixture" }, { pid: 42, startedAt });
-  assert(hasAdmissionBlockingWorker(tracked("alive"), readWorker), "shared admission helper should respect live worker identities");
-  assert(hasAdmissionBlockingWorker({ workerPid: 42 }, readWorker), "an unverified live worker must block admission");
-  assert(!hasAdmissionBlockingWorker(tracked("stale"), readWorker), "shared admission helper should reject stale worker identities");
-  assert(jobBlocksAdmission({ status: "submitted" }, readWorker), "shared admission helper should block active submitted jobs");
-  assert(jobBlocksAdmission({ cleanupPending: true }, readWorker), "shared admission helper should block cleanup-pending jobs");
-  assert(jobBlocksAdmission(tracked("alive"), readWorker), "shared admission helper should block jobs with a matching live worker");
-  assert(!jobBlocksAdmission({ ...tracked("stale"), status: "failed", cleanupPending: false }, readWorker), "shared admission helper should ignore stale workers once the job is otherwise terminal and clean");
+  const liveWorker = (pid: number | undefined, startedAt?: string): boolean => pid === 42 && startedAt === "alive";
+  assert(hasAdmissionBlockingWorker({ workerPid: 42, workerStartedAt: "alive" }, liveWorker), "shared admission helper should respect live worker identities");
+  assert(!hasAdmissionBlockingWorker({ workerPid: 42, workerStartedAt: "stale" }, liveWorker), "shared admission helper should reject stale worker identities");
+  assert(jobBlocksAdmission({ status: "submitted" }, liveWorker), "shared admission helper should block active submitted jobs");
+  assert(jobBlocksAdmission({ cleanupPending: true }, liveWorker), "shared admission helper should block cleanup-pending jobs");
+  assert(jobBlocksAdmission({ workerPid: 42, workerStartedAt: "alive" }, liveWorker), "shared admission helper should block jobs with a matching live worker");
+  assert(!jobBlocksAdmission({ status: "failed", cleanupPending: false, workerPid: 42, workerStartedAt: "stale" }, liveWorker), "shared admission helper should ignore stale workers once the job is otherwise terminal and clean");
 }
 
 async function testSharedProcessHelpers(): Promise<void> {
@@ -4487,11 +4491,11 @@ async function testSharedProcessHelpers(): Promise<void> {
     const child = await spawnDetachedNodeProcess(scriptPath, []);
     assert(typeof child.pid === "number" && child.pid > 0, "shared process helpers should return a detached child pid");
     assert(typeof child.startedAt === "string" && child.startedAt.length > 0, "shared process helpers should capture a stable process start identity");
-    assert(trackedProcessState(child.pid, child.startedAt) === "alive", "shared process helpers should recognize a newly spawned tracked process as alive");
+    assert(isTrackedProcessAlive(child.pid, child.startedAt), "shared process helpers should recognize a newly spawned tracked process as alive");
     const terminated = await terminateTrackedProcess(child.pid, child.startedAt, { termGraceMs: 1_000, killGraceMs: 1_000 });
     assert(terminated, "shared process helpers should terminate tracked detached processes");
     await sleep(200);
-    assert(trackedProcessState(child.pid, child.startedAt) === "dead", "shared process helpers should observe the process as dead after termination");
+    assert(!isTrackedProcessAlive(child.pid, child.startedAt), "shared process helpers should observe the process as dead after termination");
   } finally {
     await rm(fixtureDir, { recursive: true, force: true });
   }
@@ -4754,7 +4758,6 @@ async function testSharedQueuedPromotionHelper(): Promise<void> {
       },
       terminateSpawnedWorker: async () => {
         terminateCalled = true;
-        return true;
       },
       cleanupAfterFailure: async () => {
         cleanupCalled = true;

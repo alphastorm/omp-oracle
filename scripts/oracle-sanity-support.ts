@@ -5,7 +5,7 @@
 // Invariants/Assumptions: Helpers run from the repository root with isolated PI_ORACLE_STATE_DIR/PI_ORACLE_JOBS_DIR and should fail loudly on drift.
 
 import { createHash, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,6 +130,25 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
+export function readProcessStartedAt(pid: number | undefined): string | undefined {
+  if (!pid || pid <= 0) return undefined;
+  try {
+    if (process.platform === "win32") {
+      const startedAt = execFileSync("powershell.exe", [
+        "-NoLogo",
+        "-NoProfile",
+        "-Command",
+        `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`,
+      ], { encoding: "utf8" }).trim();
+      return startedAt || undefined;
+    }
+    const startedAt = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    return startedAt || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export function isPidAlive(pid: number | undefined): boolean {
   if (!pid || pid <= 0) return false;
   try {
@@ -147,6 +166,16 @@ export async function waitForPidExit(pid: number | undefined, timeoutMs = 5_000)
     await sleep(100);
   }
   return !isPidAlive(pid);
+}
+
+export async function waitForProcessStartedAtValue(pid: number | undefined, timeoutMs = 2_000): Promise<string | undefined> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    const startedAt = readProcessStartedAt(pid);
+    if (startedAt) return startedAt;
+    await sleep(25);
+  }
+  return readProcessStartedAt(pid);
 }
 
 export async function pathExists(path: string): Promise<boolean> {

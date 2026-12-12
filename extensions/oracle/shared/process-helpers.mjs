@@ -2,13 +2,12 @@
 // Responsibilities: Read stable process start identities, detect liveness, wait for freshly spawned processes, terminate tracked processes safely, and run and close agent-browser driver sessions.
 // Scope: Local process coordination only; job-state mutation and queue semantics stay in higher-level helpers.
 // Usage: Imported by lib/jobs.ts, lib/runtime.ts, worker/run-job.mjs, worker/auth-bootstrap.mjs, and shared state helpers.
-// Invariants/Assumptions: The job store coordinates local processes. Wall-clock age cannot establish process identity.
+// Invariants/Assumptions: Process identity is validated with `ps -o lstart=` to defend against PID reuse on macOS.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { once } from "node:events";
-import { existsSync, readFileSync, readlinkSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { readFile, rm } from "node:fs/promises";
+import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-helpers.mjs";
 import { agentBrowserSpawnOptions } from "./agent-browser-env.mjs";
@@ -216,66 +215,8 @@ export async function closeAgentBrowserSession(binary, sessionArgs, sessionName,
 }
 
 const PROCESS_START_TIME_CACHE_TTL_MS = 2_000;
-const PS_START_TOKEN_PREFIX = "ps-utc:";
-const BOOT_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const PROCFS_START_TOKEN = /^procfs:([0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}):(\d+):(\d+):\d+$/;
 /** @type {Map<number, { startedAt: string; readAt: number }>} */
 const processStartTimeCache = new Map();
-/** @type {string | undefined} */
-let ownLegacyStartToken;
-/** @type {{ bootId: string; pidNamespace: string; timeNamespace: string } | undefined} */
-let linuxProcessScope;
-
-function processStartProbeEnv() {
-  const env = sweetCookieSafeStoragePasswordScrubbedEnv();
-  if (process.platform !== "win32") {
-    env.TZ = "UTC";
-    env.LC_ALL = "C";
-  }
-  return env;
-}
-
-/** @param {string} raw */
-function formatProcessStartToken(raw) {
-  if (process.platform === "win32") return /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(raw) ? raw : undefined;
-  // Darwin ps renders the kernel's saved fork time, not boot epoch plus elapsed ticks.
-  return process.platform === "darwin" && /^[A-Z][a-z]{2} [A-Z][a-z]{2} [ \d]\d \d\d:\d\d:\d\d \d{4}$/.test(raw)
-    ? `${PS_START_TOKEN_PREFIX}${raw}` : undefined;
-}
-
-function readLinuxProcessScope() {
-  if (linuxProcessScope) return linuxProcessScope;
-  try {
-    const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-    // procfs must enumerate the PIDs this reader can signal, not an ancestor namespace's PIDs.
-    const self = readFileSync("/proc/self/status", "utf8");
-    if (!BOOT_ID.test(bootId) || /^NSpid:\s+(\d+)$/m.exec(self)?.[1] !== String(process.pid)) return undefined;
-    const pidNamespace = /^pid:\[(\d+)\]$/.exec(readlinkSync("/proc/self/ns/pid"))?.[1];
-    // procfs stat applies the reader's time namespace offset to field 22.
-    const timeNamespace = /^time:\[(\d+)\]$/.exec(readlinkSync("/proc/self/ns/time"))?.[1];
-    if (pidNamespace && timeNamespace) linuxProcessScope = { bootId, pidNamespace, timeNamespace };
-  } catch {
-    // No trustworthy procfs view.
-  }
-  return linuxProcessScope;
-}
-
-/** @param {number} pid @param {string} stat @param {NonNullable<typeof linuxProcessScope>} scope */
-function linuxProcessStartToken(pid, stat, scope) {
-  // comm (field 2) can contain spaces, newlines, and parentheses.
-  const end = stat.lastIndexOf(") ");
-  if (end === -1 || !stat.startsWith(`${pid} (`)) return undefined;
-  const ticks = stat.slice(end + 2).split(" ", 20)[19];
-  if (!ticks || !/^\d+$/.test(ticks)) return undefined;
-  return `procfs:${scope.bootId}:${scope.pidNamespace}:${scope.timeNamespace}:${ticks}`;
-}
-
-/** @param {number} pid @param {string | undefined} startedAt */
-function cacheProcessStartToken(pid, startedAt) {
-  if (startedAt) processStartTimeCache.set(pid, { startedAt, readAt: Date.now() });
-  else processStartTimeCache.delete(pid);
-  return startedAt;
-}
 
 /** @param {number | undefined} pid @returns {pid is number} */
 function isValidProcessPid(pid) {
@@ -285,32 +226,23 @@ function isValidProcessPid(pid) {
 /** @param {number} pid @returns {string | undefined} */
 function readProcessStartedAtSynchronously(pid) {
   try {
-    if (process.platform === "linux") {
-      const scope = readLinuxProcessScope();
-      return cacheProcessStartToken(pid, scope && linuxProcessStartToken(pid, readFileSync(`/proc/${pid}/stat`, "utf8"), scope));
-    }
-    if (process.platform !== "darwin" && process.platform !== "win32") return undefined;
-    const options = { encoding: /** @type {const} */ ("utf8"), env: processStartProbeEnv(), timeout: 5_000 };
-    const raw = (process.platform === "win32"
+    const startedAt = (process.platform === "win32"
       ? execFileSync("powershell.exe", [
         "-NoLogo",
         "-NoProfile",
         "-Command",
         `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`,
-      ], options)
-      : execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], options)).trim();
-    return cacheProcessStartToken(pid, formatProcessStartToken(raw));
+      ], { encoding: "utf8", env: sweetCookieSafeStoragePasswordScrubbedEnv() })
+      : execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: sweetCookieSafeStoragePasswordScrubbedEnv() })).trim();
+    if (startedAt) {
+      processStartTimeCache.set(pid, { startedAt, readAt: Date.now() });
+      return startedAt;
+    }
   } catch {
     // An unavailable process table leaves callers free to retry on the next read.
   }
   processStartTimeCache.delete(pid);
   return undefined;
-}
-
-/** @param {number} pid */
-function cachedProcessStartToken(pid) {
-  const cached = processStartTimeCache.get(pid);
-  if (cached && (pid === process.pid || Date.now() - cached.readAt < PROCESS_START_TIME_CACHE_TTL_MS)) return cached.startedAt;
 }
 
 /**
@@ -320,29 +252,9 @@ function cachedProcessStartToken(pid) {
 export function readProcessStartedAt(pid) {
   if (!isValidProcessPid(pid)) return undefined;
   if (pid !== process.pid && !isProcessAlive(pid)) return undefined;
-  return cachedProcessStartToken(pid) ?? readProcessStartedAtSynchronously(pid);
-}
-
-/**
- * The previous release compares its persisted token against `ps` byte for byte. Keep its
- * original environment and spacing for that field; never use this read to authorize a signal.
- * @param {number | undefined} pid
- * @returns {string | undefined}
- */
-export function readLegacyProcessStartedAt(pid) {
-  if (process.platform === "win32") return readProcessStartedAt(pid);
-  if (!isValidProcessPid(pid)) return undefined;
-  if (pid === process.pid && ownLegacyStartToken !== undefined) return ownLegacyStartToken;
-  if (pid !== process.pid && !isProcessAlive(pid)) return undefined;
-  try {
-    const token = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
-      encoding: "utf8", env: sweetCookieSafeStoragePasswordScrubbedEnv(), timeout: 5_000,
-    }).trim() || undefined;
-    if (pid === process.pid) ownLegacyStartToken = token;
-    return token;
-  } catch {
-    return undefined;
-  }
+  const cached = processStartTimeCache.get(pid);
+  if (cached && (pid === process.pid || Date.now() - cached.readAt < PROCESS_START_TIME_CACHE_TTL_MS)) return cached.startedAt;
+  return readProcessStartedAtSynchronously(pid);
 }
 
 /**
@@ -358,7 +270,7 @@ export function readProcessStartedAtFresh(pid) {
 }
 
 /**
- * Prime process identities asynchronously: procfs on Linux, one process-table read on macOS and Windows.
+ * Populate process identities in one asynchronous process-table read, preserving lstart spacing.
  * @param {Iterable<number | undefined>} pids
  * @returns {Promise<void>}
  */
@@ -372,16 +284,6 @@ export async function primeProcessStartedAt(pids) {
     pending.add(pid);
   }
   if (pending.size === 0) return;
-  if (process.platform === "linux") {
-    const scope = readLinuxProcessScope();
-    if (!scope) return;
-    await Promise.all(Array.from(pending, async (pid) => {
-      const stat = await readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
-      cacheProcessStartToken(pid, stat && linuxProcessStartToken(pid, stat, scope));
-    }));
-    return;
-  }
-  if (process.platform !== "darwin" && process.platform !== "win32") return;
   const ids = [...pending].join(",");
   const windows = process.platform === "win32";
   const args = windows
@@ -391,7 +293,7 @@ export async function primeProcessStartedAt(pids) {
     execFile(windows ? "powershell.exe" : "ps", args, {
       encoding: "utf8",
       timeout: 5_000,
-      env: processStartProbeEnv(),
+      env: sweetCookieSafeStoragePasswordScrubbedEnv(),
     }, (error, stdout) => {
       if (!error) {
         const readAt = Date.now();
@@ -399,8 +301,7 @@ export async function primeProcessStartedAt(pids) {
           const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
           if (!match) continue;
           const pid = Number(match[1]);
-          const startedAt = formatProcessStartToken(match[2]);
-          if (pending.has(pid) && startedAt) processStartTimeCache.set(pid, { startedAt, readAt });
+          if (pending.has(pid)) processStartTimeCache.set(pid, { startedAt: match[2], readAt });
         }
       }
       resolve(undefined);
@@ -427,50 +328,19 @@ export function isProcessAlive(pid) {
 }
 
 /**
- * A live PID with no comparable evidence is held. Neither a wall-clock start estimate
- * nor a heartbeat timestamp can prove that the PID no longer belongs to the worker.
  * @param {number | undefined} pid
- * @param {unknown} startedAt
- * @param {boolean} [fresh]
- * @returns {"alive" | "dead" | "unknown"}
+ * @param {string | undefined} startedAt
+ * @returns {boolean}
  */
-export function trackedProcessState(pid, startedAt, fresh = false) {
-  if (!isValidProcessPid(pid)) return "unknown";
-  let comparable = false;
-  if (typeof startedAt === "string") {
-    if (process.platform === "linux") {
-      const recorded = PROCFS_START_TOKEN.exec(startedAt);
-      if (recorded) {
-        const scope = readLinuxProcessScope();
-        if (scope && recorded[1] === scope.bootId &&
-          (recorded[2] !== scope.pidNamespace || recorded[3] !== scope.timeNamespace)) return "unknown";
-        comparable = scope !== undefined;
-      }
-    } else if (process.platform === "win32") {
-      comparable = formatProcessStartToken(startedAt) !== undefined;
-    } else if (startedAt.startsWith(PS_START_TOKEN_PREFIX)) {
-      comparable = formatProcessStartToken(startedAt.slice(PS_START_TOKEN_PREFIX.length)) !== undefined;
-    }
-  }
-  if (!isProcessAlive(pid)) return "dead";
-  if (!comparable) return "unknown";
-  if (!fresh && cachedProcessStartToken(pid) === startedAt) return "alive";
-  // A cached mismatch can predate the tracked process. Recheck before releasing ownership.
-  const actual = readProcessStartedAtSynchronously(pid);
-  if (!actual) return isProcessAlive(pid) ? "unknown" : "dead";
-  if (actual === startedAt) return "alive";
-  return process.platform === "win32" ? "unknown" : "dead";
+export function isTrackedProcessAlive(pid, startedAt) {
+  const currentStartedAt = readProcessStartedAt(pid);
+  if (!currentStartedAt) return false;
+  return startedAt ? currentStartedAt === startedAt : true;
 }
 
-/** @param {number} pid @param {number} graceMs */
-async function waitForProcessExit(pid, graceMs) {
-  const deadline = Date.now() + graceMs;
-  while (isProcessAlive(pid)) {
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return false;
-    await sleep(Math.min(250, remaining));
-  }
-  return true;
+/** @param {number} pid @param {string} startedAt */
+function isTrackedProcessAliveFresh(pid, startedAt) {
+  return readProcessStartedAtFresh(pid) === startedAt;
 }
 
 /**
@@ -489,32 +359,47 @@ export async function waitForProcessStartedAt(pid, timeoutMs = 2_000) {
 }
 
 /**
- * True only when the recorded process no longer owns this PID.
  * @param {number | undefined} pid
- * @param {unknown} startedAt
+ * @param {string | undefined} startedAt
  * @param {OracleTrackedProcessOptions} [options]
  * @returns {Promise<boolean>}
  */
 export async function terminateTrackedProcess(pid, startedAt, options = {}) {
-  if (!isValidProcessPid(pid)) return false;
-  const beforeTerm = trackedProcessState(pid, startedAt, true);
-  if (beforeTerm !== "alive") return beforeTerm === "dead";
+  if (!isValidProcessPid(pid)) return true;
+  const currentStartedAt = readProcessStartedAtFresh(pid);
+  if (!currentStartedAt) return true;
+  if (startedAt && currentStartedAt !== startedAt) return false;
+  const expectedStartedAt = startedAt || currentStartedAt;
+
+  const termGraceMs = options.termGraceMs ?? 5_000;
+  const killGraceMs = options.killGraceMs ?? 2_000;
 
   try {
     process.kill(pid, "SIGTERM");
   } catch {
-    return !isProcessAlive(pid);
+    return !isTrackedProcessAliveFresh(pid, expectedStartedAt);
   }
-  if (await waitForProcessExit(pid, options.termGraceMs ?? 5_000)) return true;
 
-  const beforeKill = trackedProcessState(pid, startedAt, true);
-  if (beforeKill !== "alive") return beforeKill === "dead";
+  const termDeadline = Date.now() + termGraceMs;
+  while (Date.now() < termDeadline) {
+    if (!isTrackedProcessAliveFresh(pid, expectedStartedAt)) return true;
+    await sleep(250);
+  }
+
+  if (!isTrackedProcessAliveFresh(pid, expectedStartedAt)) return true;
   try {
     process.kill(pid, "SIGKILL");
   } catch {
-    return !isProcessAlive(pid);
+    return !isTrackedProcessAliveFresh(pid, expectedStartedAt);
   }
-  return waitForProcessExit(pid, options.killGraceMs ?? 2_000);
+
+  const killDeadline = Date.now() + killGraceMs;
+  while (Date.now() < killDeadline) {
+    if (!isTrackedProcessAliveFresh(pid, expectedStartedAt)) return true;
+    await sleep(250);
+  }
+
+  return !isTrackedProcessAliveFresh(pid, expectedStartedAt);
 }
 
 /**
@@ -528,14 +413,9 @@ export async function spawnDetachedNodeProcess(scriptPath, args = []) {
     env: sweetCookieSafeStoragePasswordScrubbedEnv(),
     stdio: "ignore",
   });
-  await once(child, "spawn");
-  const pid = /** @type {number} */ (child.pid);
   child.unref();
-  const startedAt = await waitForProcessStartedAt(pid);
-  if (child.exitCode !== null || child.signalCode !== null) return { pid };
   return {
-    pid,
-    startedAt,
-    legacyStartedAt: readLegacyProcessStartedAt(pid),
+    pid: child.pid,
+    startedAt: await waitForProcessStartedAt(child.pid),
   };
 }

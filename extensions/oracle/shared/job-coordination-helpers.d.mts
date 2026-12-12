@@ -1,24 +1,11 @@
-import type { OracleJobLifecycleEvent } from "./job-lifecycle-helpers.mjs";
-import type { trackedProcessState } from "./process-helpers.mjs";
-
-export interface OracleWorkerIdentity {
-  workerPid?: number;
-  workerStartedAt?: string;
-  workerIdentity?: OracleSpawnedWorker & { runtimeSessionName: string };
-}
-
-export interface OracleAdmissionBlockingJobLike extends OracleWorkerIdentity {
-  runtimeSessionName?: string;
+export interface OracleDurableWorkerHandoffJobLike {
   status?: string;
-  cleanupPending?: boolean;
-  lifecycleEvents?: OracleJobLifecycleEvent[];
+  workerPid?: number;
 }
 
-export interface OracleSpawnedWorker {
-  pid: number;
-  nonce?: string;
-  startedAt?: string;
-  legacyStartedAt?: string;
+export interface OracleAdmissionBlockingJobLike extends OracleDurableWorkerHandoffJobLike {
+  cleanupPending?: boolean;
+  workerStartedAt?: string;
 }
 
 export interface OracleRuntimeLeaseMetadataLike {
@@ -65,30 +52,25 @@ export interface OracleQueuedPromotionOptions<TJob extends { id: string; archive
   hasDurableWorkerHandoff?: (job: TJob | undefined) => boolean;
   isTerminalJob: (job: TJob) => boolean;
   failQueuedPromotion: (job: TJob, message: string, at: string) => Promise<void>;
-  terminateSpawnedWorker: (worker: TWorker) => Promise<boolean>;
+  terminateSpawnedWorker: (worker: TWorker) => Promise<void>;
   cleanupAfterFailure: (context: OracleQueuedPromotionFailureContext<TJob, TWorker>) => Promise<OracleQueuedPromotionFailureOutcome>;
   onDurableHandoff?: (job: TJob, latest?: TJob) => Promise<void> | void;
 }
 
-export declare function isQueuedOracleJob(job: { status?: string } | undefined): boolean;
+export declare function isQueuedOracleJob(job: OracleDurableWorkerHandoffJobLike | undefined): boolean;
 export declare function shouldRemoveJobArchive(job: { archivePath?: unknown; archiveDeletedAfterUpload?: unknown }): boolean;
 export declare function compareQueuedOracleJobs(
   left: { createdAt: string; queuedAt?: string; id: string },
   right: { createdAt: string; queuedAt?: string; id: string },
 ): number;
-export declare function hasDurableWorkerHandoff(job: { status?: string; workerPid?: number } | undefined): boolean;
-export declare function spawnOracleWorker(workerPath: string, jobId: string): Promise<OracleSpawnedWorker>;
-export declare function boundWorkerIdentity(job: OracleWorkerIdentity & { runtimeSessionName?: string }): OracleWorkerIdentity["workerIdentity"];
-export declare function mergeWorkerHandoff<TJob extends OracleWorkerIdentity & { runtimeSessionName: string }>(job: TJob, worker: OracleSpawnedWorker): TJob & OracleWorkerIdentity;
-export declare function jobWorkerState(job: OracleAdmissionBlockingJobLike, readState?: typeof trackedProcessState): ReturnType<typeof trackedProcessState>;
-export declare function terminateJobWorker(job: OracleAdmissionBlockingJobLike): Promise<boolean>;
+export declare function hasDurableWorkerHandoff(job: OracleDurableWorkerHandoffJobLike | undefined): boolean;
 export declare function hasAdmissionBlockingWorker(
   job: OracleAdmissionBlockingJobLike | undefined,
-  readState?: typeof trackedProcessState,
+  isTrackedProcessAliveFn?: (pid: number | undefined, startedAt?: string) => boolean,
 ): boolean;
 export declare function jobBlocksAdmission(
   job: OracleAdmissionBlockingJobLike | undefined,
-  readState?: typeof trackedProcessState,
+  isTrackedProcessAliveFn?: (pid: number | undefined, startedAt?: string) => boolean,
 ): boolean;
 export declare function buildRuntimeLeaseMetadata(
   job: { id: string; runtimeId: string; runtimeSessionName: string; runtimeProfileDir: string; projectId: string; sessionId: string },
