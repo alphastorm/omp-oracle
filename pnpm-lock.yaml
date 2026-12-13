@@ -189,8 +189,8 @@ importers:
   .:
     dependencies:
       '@steipete/sweet-cookie':
-        specifier: ^0.4.4
-        version: 0.4.6
+        specifier: ^0.5.0
+        version: 0.5.0
     devDependencies:
       '@earendil-works/pi-ai':
         specifier: ^1.9.1
@@ -571,8 +571,8 @@ packages:
   '@stablelib/base64@1.0.1':
     resolution: {integrity: sha512-1bnPQqSxSuc3Ii6MhBysoWCg58j97aUjuCSZrGSmDxNqtytIi0k8utUenAwTZN4V5mXXYGsVUI9zeBqy+jBOSQ==}
 
-  '@steipete/sweet-cookie@0.4.6':
-    resolution: {integrity: sha512-51tYSNQwe0u6Oq404fY9i0N8oALhpDy075jnTLE7N+kxlkLEC88N+McFXcci3ws3C4p6XNMtJlB+lvuhQeSq9g==}
+  '@steipete/sweet-cookie@0.5.0':
+    resolution: {integrity: sha512-QsBLUQxJOMuyqDpMZU4w5qhTwgMVXRJL/uL8Cz8XMehi6hWEySBu9LVKiaBPIs63cjCRk0GuBJ1tYrasVKuhYQ==}
     engines: {node: '>=22'}
     hasBin: true
 
@@ -1346,7 +1346,7 @@ snapshots:
 
   '@stablelib/base64@1.0.1': {}
 
-  '@steipete/sweet-cookie@0.4.6': {}
+  '@steipete/sweet-cookie@0.5.0': {}
 
   '@types/node@22.20.7':
     dependencies:

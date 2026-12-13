@@ -87,7 +87,7 @@
     "verify:oracle:platform": "pnpm run check:oracle-extension && pnpm run check:platform-smoke && pnpm run sanity:oracle:platform && pnpm run pack:check"
   },
   "dependencies": {
-    "@steipete/sweet-cookie": "^0.4.4"
+    "@steipete/sweet-cookie": "^0.5.0"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
