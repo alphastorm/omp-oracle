@@ -1105,7 +1105,7 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
     assert.match(result.error, /unsupported.*the job was not changed and nothing was resent/);
     assert.deepEqual(result.files, f.initialFiles);
     assert.deepEqual(result.events.calls, []);
-    const deps = { ORACLE_READ_PARAMS: {}, readJobForProject: () => f.initial, getProjectId: () => 'fixture',
+    const deps = { ORACLE_READ_PARAMS: {}, READ_OUTPUT: {}, readJobForProject: () => f.initial, getProjectId: () => 'fixture',
       timedOutRecollectionBinding: f.admission, basename,
       buildOracleToolErrorResult: (_tool, error) => ({ error: error.message }),
       execFileAsync: async () => { throw new Error('Worker must not be spawned'); } };
