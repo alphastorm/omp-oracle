@@ -52,6 +52,22 @@ Community project; not affiliated with or endorsed by the Oh My Pi maintainers, 
 
 ## Sync record
 
+### 2026-12-25 — upstream `392670f` (`pi-oracle` 0.7.62)
+
+Merged upstream `392670f` (2026-12-25, `pi-oracle` 0.7.62) for ancestry only. Two changes were adopted separately in [#81](https://github.com/alphastorm/omp-oracle/pull/81):
+
+- `8f8cc90`, `0aa59b9`, and `392670f`: Pi `1.12.0` as the development baseline, with the fork's caret ranges, pnpm lockfile, `typebox` `^1.3.34`, and optional wildcard peers instead of upstream's exact pins.
+- `5e68464`: the optional live-smoke model moves to `glm-5.4`, because Pi 1.12's catalogue no longer lists `glm-5.2`. Its other corrections describe upstream's own archive limits, status tool, and worker usage text.
+
+Reviewed and not adopted:
+
+- `7bdfe59`: candidate IDs for an ambiguous job prefix. The fork accepts only full job IDs.
+- `eb8e8b9`: rejecting a ChatGPT tier on a Grok job. The fork already rejects `preset` with `provider: "grok"`.
+- `adb0816`: removes compatibility paths and reworks upstream's CI. The fork still accepts `chat.openai.com` conversation links and keeps `.oracle-context` out of archives.
+- `f9f2f16` and `f12d106`: dependency pins, narrower internal exports, test discovery, and release actions for upstream's file layout.
+- `8c4b150`: README and reference rewrite for upstream's commands and tools.
+- `6cd2545`, `b28a2bb`, `4b7fd1d`, `3c7bb63`, `11fae7d`, `a164b50`, `d783bf3`, and `9f4c73a`: upstream version commits.
+
 ### 2026-12-11 — upstream `401583f` (`pi-oracle` 0.7.54)
 
 Merged upstream `401583f` (2026-12-11, `pi-oracle` 0.7.54) for ancestry only. Separately adopted the dependency updates, Windows environment fix, OpenRouter smoke restriction, and codemode outputs:
