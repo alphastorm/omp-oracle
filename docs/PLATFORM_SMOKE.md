@@ -51,7 +51,7 @@ For the inactive Parallels `windows-native` prerequisites and `PLATFORM_SMOKE_WI
 `scripts/oracle-real-smoke.mjs` defaults to deterministic packed-install execution (`--mode packed`) and exposes these `PI_ORACLE_REAL_TEST_*` environment variables:
 
 - Default mode requires no model API keys or provider browser sessions: it runs `/oracle-status` through the installed `pi` package loader.
-- `PI_ORACLE_REAL_TEST_PROVIDER` and `PI_ORACLE_REAL_TEST_MODEL`: override the `pi` provider and model checked by `smoke:real:doctor` and used by optional model-agent debugging (defaults: `zai` and `glm-5.2`, `zai/glm-5.2`; `platform-smoke.config.mjs` maps provider API key variable names for `smoke:platform:doctor`).
+- `PI_ORACLE_REAL_TEST_PROVIDER` and `PI_ORACLE_REAL_TEST_MODEL`: override the `pi` provider and model checked by `smoke:real:doctor` and used by optional model-agent debugging (defaults: `zai` and `glm-5.4`, `zai/glm-5.4`; `platform-smoke.config.mjs` maps provider API key variable names for `smoke:platform:doctor`).
 - `PI_ORACLE_REAL_TEST_TIMEOUT_MS`: per-agent timeout in milliseconds (default `180000` ms).
 - `PI_ORACLE_REAL_TEST_ARTIFACT_ROOT`: output directory for standalone `scripts/oracle-real-smoke.mjs` runs (default `.artifacts/real-smoke`).
 - `PI_ORACLE_REAL_TEST_KEEP_TMP`: set `PI_ORACLE_REAL_TEST_KEEP_TMP=1` to preserve the temporary fixture directory after a standalone `scripts/oracle-real-smoke.mjs` run.

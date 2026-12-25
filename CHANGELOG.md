@@ -10,6 +10,10 @@ history is kept below the divider.
 
 - All five Oracle tools return structured results in Pi codemode without replacing the existing tool text or details.
 
+### Changed
+
+- the development baseline moves to `pi` 1.12.0 (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` `^1.12.0`), which pins patched `semver` and `minimatch`, so the development audit is clean without an override. The published package does not change: the `pi` packages remain optional wildcard peers
+
 ### Fixed
 
 - `/oracle-auth` reads sign-in cookies on macOS from Chrome 158 or newer when the browser runs from a custom user data directory; it returned none before. With `auth.chromiumKeychain`, the auth log now also counts cookies it cannot decrypt instead of dropping them silently.
