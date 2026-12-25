@@ -19,7 +19,7 @@ updates:
       # parse the worker (`ts.ScriptTarget` is undefined there).
       - dependency-name: typescript
         update-types: ["version-update:semver-major"]
-      # The fork tests typebox 1.3.34 against pi 1.9.1. Keep the two development
+      # The fork tests typebox 1.3.34 against pi 1.12.0. Keep the two development
       # baselines moving together, not as independent updates.
       - dependency-name: typebox
   - package-ecosystem: github-actions

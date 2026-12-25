@@ -43,7 +43,7 @@ export default {
   nodeValidationMajor: 24,
   realSmoke: {
     defaultProvider: "zai",
-    defaultModel: "glm-5.2",
+    defaultModel: "glm-5.4",
     // Env names pi reads a provider's credential from; any one of them is enough.
     authEnvByProvider: {
       zai: ["ZAI_API_KEY"],

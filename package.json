@@ -95,8 +95,8 @@
     "typebox": "*"
   },
   "devDependencies": {
-    "@earendil-works/pi-ai": "^1.9.1",
-    "@earendil-works/pi-coding-agent": "^1.9.1",
+    "@earendil-works/pi-ai": "^1.12.0",
+    "@earendil-works/pi-coding-agent": "^1.12.0",
     "@types/node": "^22.19.19",
     "esbuild": "^0.28.2",
     "tsx": "^4.22.3",
@@ -111,7 +111,7 @@
     "linux",
     "win32"
   ],
-  "packageManager": "pnpm@12.26.0",
+  "packageManager": "pnpm@12.30.1",
   "peerDependenciesMeta": {
     "@earendil-works/pi-ai": {
       "optional": true
