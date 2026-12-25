@@ -12,6 +12,7 @@ history is kept below the divider.
 
 ### Fixed
 
+- `/oracle-auth` reads sign-in cookies on macOS from Chrome 158 or newer when the browser runs from a custom user data directory; it returned none before. With `auth.chromiumKeychain`, the auth log now also counts cookies it cannot decrypt instead of dropping them silently.
 - `oracle_read` and `/oracle-read` no longer split a surrogate pair at the 4,000-UTF-16-unit preview boundary.
 
 ## 0.4.19 - 2026-12-10

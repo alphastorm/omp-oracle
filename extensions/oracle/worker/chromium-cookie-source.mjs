@@ -150,11 +150,17 @@ function normalizeSameSite(value) {
   return undefined;
 }
 
-function deriveMacosChromiumKey(password) {
-  return pbkdf2Sync(password, "saltysalt", MACOS_CHROMIUM_KEY_ITERATIONS, 16, "sha1");
+/**
+ * macOS Chromium marks a cookie value with the version of the key that encrypted it. Since Chrome 158
+ * a browser running from a non-default user data directory writes v11 values, whose key is salted
+ * differently from the v10 key every other profile uses.
+ */
+function deriveMacosChromiumKeys(password) {
+  const derive = (salt) => pbkdf2Sync(password, salt, MACOS_CHROMIUM_KEY_ITERATIONS, 16, "sha1");
+  return { v10: derive("saltysalt"), v11: derive("pepper") };
 }
 
-function decryptCookieValue(encryptedValue, key, options) {
+function decryptCookieValue(encryptedValue, keys, options) {
   const buffer = Buffer.from(encryptedValue);
   if (buffer.length < 3) return null;
   const prefix = buffer.subarray(0, 3).toString("utf8");
@@ -162,7 +168,7 @@ function decryptCookieValue(encryptedValue, key, options) {
 
   try {
     const iv = Buffer.alloc(16, 0x20);
-    const decipher = createDecipheriv("aes-128-cbc", key, iv);
+    const decipher = createDecipheriv("aes-128-cbc", prefix === "v11" ? keys.v11 : keys.v10, iv);
     decipher.setAutoPadding(false);
     const padded = Buffer.concat([decipher.update(buffer.subarray(3)), decipher.final()]);
     const unpadded = removePkcs7Padding(padded);
@@ -194,16 +200,20 @@ function stripLeadingControlChars(value) {
   return value.slice(index);
 }
 
-function collectCookies(rows, options, key, warnings) {
+function collectCookies(rows, options, keys, warnings) {
   const cookies = [];
   const now = Math.floor(Date.now() / 1000);
   const hosts = options.origins.map((origin) => new URL(origin).hostname);
   let warnedEncryptedType = false;
+  let undecryptable = 0;
 
   for (const row of rows) {
     const name = typeof row.name === "string" ? row.name : "";
     const hostKey = typeof row.host_key === "string" ? row.host_key : "";
     if (!name || !hostKey || !hostMatchesAny(hosts, hostKey)) continue;
+
+    const expires = chromiumExpirationToUnixSeconds(row.expires_utc);
+    if (!options.includeExpired && expires !== undefined && expires < now) continue;
 
     let value = typeof row.value === "string" && row.value.length > 0 ? row.value : null;
     if (value === null) {
@@ -214,12 +224,12 @@ function collectCookies(rows, options, key, warnings) {
         }
         continue;
       }
-      value = decryptCookieValue(row.encrypted_value, key, { stripHashPrefix: options.stripHashPrefix });
+      value = decryptCookieValue(row.encrypted_value, keys, { stripHashPrefix: options.stripHashPrefix });
+      if (value === null) {
+        if (row.encrypted_value.length > 0) undecryptable += 1;
+        continue;
+      }
     }
-    if (value === null) continue;
-
-    const expires = chromiumExpirationToUnixSeconds(row.expires_utc);
-    if (!options.includeExpired && expires !== undefined && expires < now) continue;
 
     const cookie = {
       name,
@@ -236,6 +246,7 @@ function collectCookies(rows, options, key, warnings) {
     cookies.push(cookie);
   }
 
+  if (undecryptable > 0) warnings.push(`${undecryptable} Chromium cookie(s) could not be decrypted with the configured Keychain item.`);
   return dedupeCookies(cookies);
 }
 
@@ -273,13 +284,13 @@ export async function getCookiesFromConfiguredChromiumSource(options) {
         `SELECT name, value, host_key, path, CAST(expires_utc AS TEXT) AS expires_utc, samesite, encrypted_value, ` +
         `is_secure AS is_secure, is_httponly AS is_httponly FROM cookies WHERE (${where}) ORDER BY cookies.expires_utc DESC;`;
       const rows = db.prepare(sql).all();
-      const key = deriveMacosChromiumKey(passwordResult.password);
+      const keys = deriveMacosChromiumKeys(passwordResult.password);
       const cookies = collectCookies(rows, {
         origins: options.origins,
         profile: options.profile,
         includeExpired: options.includeExpired === true,
         stripHashPrefix: metaVersion >= 24,
-      }, key, warnings);
+      }, keys, warnings);
       return { cookies, warnings };
     } finally {
       db.close();
