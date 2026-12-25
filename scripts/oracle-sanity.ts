@@ -3279,7 +3279,16 @@ printf '%s\\n' ${shellQuote(password)}
   );
 }
 
-type ChromiumCookieRow = { creationUtc: number; host: string; name: string; value: string; expiresUtc: number; persistent: boolean };
+type ChromiumCookieRow = { creationUtc: number; host: string; name: string; value: string; expiresUtc: number; persistent: boolean; encrypted?: Buffer };
+
+/**
+ * The `probe` cookie real Chrome 159 stored for http://localhost on macOS, from a custom
+ * --user-data-dir and with --use-mock-keychain (Safe Storage password "mock_password").
+ */
+const CHROME_CUSTOM_DATA_DIR_COOKIE = Buffer.from(
+  "763131d9df83fb877311b62101e62772589c05e599f66cb64302d896839c07273264b810ef82d80d1c85b0caae40b6301f78e7b7db3abf91c42dc10e92ffe252c8c7a6",
+  "hex",
+);
 
 /** A Chromium v24 cookie store whose values are encrypted with `password` behind the host-hash prefix. */
 function createChromiumCookiesDb(dbPath: string, password: string, rows: ChromiumCookieRow[]): void {
@@ -3320,7 +3329,7 @@ function createChromiumCookiesDb(dbPath: string, password: string, rows: Chromiu
         "",
         row.name,
         "",
-        encryptChromiumCookieValue(row.value, password, { hashPrefix: true }),
+        row.encrypted ?? encryptChromiumCookieValue(row.value, password, { hashPrefix: true }),
         "/",
         row.expiresUtc,
         1,
@@ -3366,6 +3375,41 @@ async function testChromiumCookieSourceReadsConfiguredKeychain(): Promise<void> 
     const sessionCookies = result.cookies.filter((cookie) => cookie.name === "__Secure-next-auth.session-token.0");
     assert(sessionCookies.length === 1, `Chromium cookie source should dedupe duplicate browser session cookies, saw ${sessionCookies.length}`);
     assert(sessionCookies[0]?.value === "session-from-helium", "Chromium cookie source should strip Chromium v24 host-hash prefixes and preserve the newest duplicate browser session cookie by expiry ordering");
+  } finally {
+    process.env.PATH = originalPath;
+    await rm(fixtureDir, { recursive: true, force: true });
+  }
+}
+
+async function testChromiumCookieSourceReadsCustomDataDirectoryCookies(): Promise<void> {
+  const fixtureDir = await mkdtemp(join(tmpdir(), "oracle-chromium-custom-data-dir-"));
+  const binDir = join(fixtureDir, "bin");
+  const dbPath = join(fixtureDir, "Cookies");
+  const originalPath = process.env.PATH;
+  const row = { creationUtc: 0, host: "localhost", value: "", expiresUtc: 14_000_000_000_000_000, persistent: true };
+
+  try {
+    await writeFakeKeychain(binDir, "mock_password");
+    createChromiumCookiesDb(dbPath, "mock_password", [
+      { ...row, name: "probe", encrypted: CHROME_CUSTOM_DATA_DIR_COOKIE },
+      { ...row, name: "default-directory", value: "still-readable" },
+      { ...row, name: "foreign-key", encrypted: encryptChromiumCookieValue("unreadable", "another-password", { hashPrefix: true }) },
+      { ...row, name: "expired-foreign-key", expiresUtc: 13_000_000_000_000_000, encrypted: encryptChromiumCookieValue("unreadable", "another-password", { hashPrefix: true }) },
+    ]);
+
+    process.env.PATH = `${binDir}${delimiter}${originalPath}`;
+    const result = await getCookiesFromConfiguredChromiumSource({
+      dbPath,
+      keychain: { account: "Helium", services: ["Helium Storage Key"], label: "Helium Storage Key" },
+      origins: ["http://localhost"],
+      profile: "Default",
+    });
+
+    const values = new Map(result.cookies.map((cookie) => [cookie.name, cookie.value]));
+    assert(values.get("probe") === "oracle-v11-probe-value", `a cookie Chrome wrote from a custom data directory should decrypt, saw ${values.get("probe")}`);
+    assert(values.get("default-directory") === "still-readable", "a default-directory cookie in the same store should still decrypt");
+    assert(values.size === 2, `undecryptable cookies should not be returned, saw ${[...values.keys()].join(", ")}`);
+    assert(result.warnings.length === 1 && result.warnings[0]?.startsWith("1 "), `exactly the one current undecryptable cookie should be reported, saw ${result.warnings.join(" | ")}`);
   } finally {
     process.env.PATH = originalPath;
     await rm(fixtureDir, { recursive: true, force: true });
@@ -6192,6 +6236,7 @@ async function runPlatformSanity(): Promise<void> {
   await testConfigRejectsChromiumKeychainOffMac();
   await testManagedBrowserConfigAndReadiness();
   await testChromiumCookieSourceReadsConfiguredKeychain();
+  await testChromiumCookieSourceReadsCustomDataDirectoryCookies();
   await testRuntimeConversationLeases(config);
   await testCleanupPendingRecoveryUnblocksAdmission(config);
   await testCleanupPendingRecoveryTerminatesStaleLiveWorker(config);
@@ -6246,6 +6291,7 @@ async function main() {
   await testConfigRejectsChromiumKeychainOffMac();
   await testManagedBrowserConfigAndReadiness();
   await testChromiumCookieSourceReadsConfiguredKeychain();
+  await testChromiumCookieSourceReadsCustomDataDirectoryCookies();
   await testRuntimeConversationLeases(config);
   await testCleanupPendingRecoveryUnblocksAdmission(config);
   await testCleanupPendingRecoveryTerminatesStaleLiveWorker(config);

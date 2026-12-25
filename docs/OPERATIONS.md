@@ -488,7 +488,7 @@ Oracle also ignores job directories that are symlinks, owned by another uid (suc
 `/oracle-auth` fails when the selected browser profile has no valid provider session cookies or cannot decrypt them.
 
 1. Open the browser profile named by `auth.chromeProfile` and confirm ChatGPT or Grok is signed in there.
-2. If you use a custom Chromium cookie source, verify `auth.chromeCookiePath` points at that profile's `Cookies` SQLite database; on macOS verify `auth.chromiumKeychain.services`, and on Linux leave `auth.chromiumKeychain` unset and configure `SWEET_COOKIE_LINUX_KEYRING` or the browser's safe-storage password variable ([Linux](#linux)).
+2. If you use a custom Chromium cookie source, verify `auth.chromeCookiePath` points at that profile's `Cookies` SQLite database; on macOS verify `auth.chromiumKeychain.services` (the auth log counts cookies that `could not be decrypted` when the Keychain item is the wrong one), and on Linux leave `auth.chromiumKeychain` unset and configure `SWEET_COOKIE_LINUX_KEYRING` or the browser's safe-storage password variable ([Linux](#linux)).
 3. If the provider is half-signed-in or waiting on human verification, complete sign-in in the headed auth browser or managed Chrome and rerun `/oracle-auth` (or call `oracle_auth({})` once); in relay mode, complete sign-in directly in the relay Chrome and resubmit without running `/oracle-auth`.
 
 <a id="custom-chromium-auth-says-cookies-synced-but-the-session-is-rejected"></a>
