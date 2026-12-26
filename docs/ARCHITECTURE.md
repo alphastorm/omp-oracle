@@ -50,7 +50,7 @@ Host-side modules under `extensions/oracle/lib/`:
 - `locks.ts`: typed host-side wrappers around shared state locks and leases.
 - `jobs.ts`: `OracleJob` persistence, archive input validation (`resolveArchiveInputs`), worker spawn and termination, stale-job reconciliation, terminal cleanup retries, notification claims, wake-up settlement, and retention pruning.
 - `queue.ts`: queued job ordering, queue position lookup, and admission-locked promotion passes.
-- `poller.ts`: per-session background poller, batched process-start-time priming, footer readiness updates, and idle-gated wake-up commits.
+- `poller.ts`: per-session background poller, batched worker checks, footer readiness updates, and idle-gated wake-up commits.
 - `auth.ts`: host-side `/oracle-auth` and `oracle_auth` coordinator for isolated-seed bootstrap and managed-browser sign-in tabs.
 - `commands.ts`: `/oracle-auth`, `/oracle-status`, `/oracle-read`, `/oracle-cancel`, and `/oracle-clean` slash-command handlers.
 - `run-command.ts`: model-free `/oracle-run` handler with request-shape validation, exclusive dispatch markers, and atomic result files.
@@ -76,7 +76,7 @@ Shared host/worker helpers under `extensions/oracle/shared/`:
 
 - `state-path-helpers.mjs`: jobs (`/tmp`) and state (`/tmp/pi-oracle-state`) directory resolution, job-id validation, and POSIX ownership/symlink/mode checks.
 - `state-coordination-helpers.mjs`: atomic hashed lock and lease directory creation, metadata publication, incomplete-directory grace windows, and dead-pid lock reclamation.
-- `process-helpers.mjs`: process-start-time reads and `2 s` cache (`ps -o lstart=` or PowerShell `Get-Process`), process-tree termination, `AGENT_BROWSER_NO_*` defaults, socket resolution, and session close with sidecar cleanup.
+- `process-helpers.mjs`: [worker identity](#worker-identity) (`readWorkerState`, `stopWorkerProcess`), detached worker launch, process-tree termination, `AGENT_BROWSER_NO_*` defaults, socket resolution, and session close with sidecar cleanup.
 - `agent-browser-version.mjs`: `0.45.0` `agent-browser` version parser and floor assertion.
 - `browser-profile-helpers.mjs`: platform Chromium user-data root safety checks, default executable and profile discovery, clone strategy defaults, and `SWEET_COOKIE_*_SAFE_STORAGE_PASSWORD` environment scrubbing.
 - `relay-browser-helpers.mjs`: CDP `/json/version` readiness checks, target creation and closure, and last-tab release to `about:blank`.
@@ -180,7 +180,7 @@ The accepted archive must fit at normal compression, and a ratio shift exceeding
 
 ### Worker run flow
 
-For each `submitted` job, `extensions/oracle/worker/run-job.mjs` advances through nine stages:
+For each `submitted` job, `extensions/oracle/worker/run-job.mjs` first claims the job (see [Worker identity](#worker-identity)), then advances through nine stages:
 
 1. **Prepare transport (`cloning_runtime`, `launching_browser`).** Verify `agent-browser` `0.45.0` or newer (`agent_browser_unsupported` on failure, with `promptSendState: "not_sent"`):
    - **Isolated seed profile:** clone `browser.authSeedProfileDir` into `runtimeProfileDir` under the `auth` lock (`10 minutes` lock wait, `120 s` copy timeout, `10 s` heartbeats), launch Chrome (`headless` by default, `15 s` wait for `DevToolsActivePort`), and connect `agent-browser` (`runtimeSessionName`, `30 s` `connect` timeout).
@@ -201,6 +201,22 @@ For each `submitted` job, `extensions/oracle/worker/run-job.mjs` advances throug
    - On `deep_research`, once the assistant turn stabilizes, verify that research started (`deep_research_clarification_requested` if the assistant replied instead), wait up to `60 s` (`DEEP_RESEARCH_FRAME_WAIT_MS`) for the widget frame to attach over CDP, and poll `frames[0].document.body.innerText` until `Research completed in` appears (`deep_research_report_unreadable` if frame capture was unarmed, the frame never attaches, or the report times out).
 8. **Bind and collect (`extracting_response`, `downloading_artifacts`).** Record `generationStatus: "completed"`, initialize `collectionBinding` (`{ conversationId, responseIndex }`, enriched during [Collection](#collection) with `messageId`, `turnSha256`, and `frameId`), and write `response.md`, `response.capture.json`, raw evidence files, `observedTurn`, and validated `artifacts/`, finishing in `complete` or `complete_with_artifact_errors`.
 9. **Teardown.** In `finally`, close the isolated browser (`10 s` close timeout) and delete `runtimeProfileDir`—or close the pinned tab on shared Chrome and release any `managed-browser-user` lease—release `runtime` and `conversation` leases, update `cleanupPending` / `cleanupWarnings`, and when teardown left zero warnings, promote eligible `queued` jobs under the `admission` lock.
+
+### Worker identity
+
+A job's worker is the process whose PID the job records and whose command line runs that job. Every release starts a worker as `<node> .../run-job.mjs <job id>`, so the check gives the same answer in every time zone, locale, and release, and a reused PID fails it. `readWorkerState` (`shared/process-helpers.mjs`) returns one of three states:
+
+| State | Evidence | What a session may do |
+| --- | --- | --- |
+| `alive` | The command line runs this job | Signal the worker, after a fresh read each time |
+| `dead` | The PID does not exist, or a fresh read shows an exited or unrelated process | End the job, clean up its runtime, release its leases |
+| `unknown` | The command line is unreadable or only mentions the job, or the worker recorded another PID view | Nothing by itself. An explicit cancel or `/oracle-clean` releases such a job once its worker has been silent for `3 minutes` |
+
+- **PID view.** A PID means something only among the processes that can see it. A worker records `workerPidView`: the kernel's boot ID and the PID namespace on Linux, the platform name elsewhere. The view repeats the PID and start time it describes, so it stops applying when a release that does not know the field takes the job over. A job without an applicable view is judged as if its worker ran here.
+- **Claim.** The worker's first write records its PID and moves the job from `submitted` to `cloning_runtime`, before it touches a browser, lease, or archive. A worker whose job has already ended or been cancelled exits and changes nothing. A launcher records the PID it started only where the worker has not.
+- **Stop.** `stopWorkerProcess` sends `SIGTERM`, then `SIGKILL` after `5 s`, and waits by polling for the PID only. macOS and Linux assign PIDs in ascending order, so a PID cannot pass to another process between the check and the signal.
+- **Cancel.** A cancellation is written to the job before any signal. A worker that finds it, with its next heartbeat at the latest, cleans up and records `cancelled` itself, so cancelling works even where the worker cannot be checked: the session then waits up to `15 s` for that outcome and otherwise returns the job still active. When a worker has been silent for `3 minutes`, cancelling releases its job, and a worker that later resumes finds the job cancelled and stops. If a worker is still `alive` `30 s` after the request, the next reconcile signals it again.
+- **Older releases.** `workerStartedAt` is recorded for releases through `0.4.19`, which identify a worker by it. Here it only tells whether a `workerPidView` still describes the recorded worker.
 
 ### Driver execution and prompt insertion
 
@@ -303,7 +319,7 @@ Creation stages a `.tmp-*` directory with `metadata.json` and renames it into pl
 | `wakeup-target` | `<projectId>::<sessionId>::<pid>::<startedAt>` | Live matching pid, updated within `2 minutes` | Eligibility of a persisted host session poller to receive wake-ups |
 | `managed-browser-user` | `<owner>:<uuid>` | Live `processPid` (`job:<jobId>` or `sign-in`) | Active attachment that keeps an Oracle-launched Chrome from idle-quitting |
 
-`tryAcquireRuntimeLease` and `tryAcquireConversationLease` (`lib/runtime.ts`) resolve each lease's `jobId` under `PI_ORACLE_JOBS_DIR` via `jobBlocksAdmission` (`shared/job-coordination-helpers.mjs`), keeping the lease while `status` is `preparing`, `submitted`, or `waiting`, `cleanupPending` is `true`, or `workerPid` matches a live process, and reclaiming stale leases automatically.
+`tryAcquireRuntimeLease` and `tryAcquireConversationLease` (`lib/runtime.ts`) resolve each lease's `jobId` under `PI_ORACLE_JOBS_DIR` via `jobBlocksAdmission` (`shared/job-coordination-helpers.mjs`), keeping the lease while `status` is `preparing`, `submitted`, or `waiting`, `cleanupPending` is `true`, or a finished job's worker is still `alive`, and reclaiming stale leases automatically.
 
 ### Job layout under the configured jobs dir
 
@@ -341,11 +357,11 @@ Fields in `OracleJob` (`extensions/oracle/lib/jobs.ts`), grouped by responsibili
 - **Thread and prompt state:** `followUpToJobId`, `chatUrl`, `conversationId`, `promptPath`, `reasoningPath` (initialized to `reasoning.md` by `createJob`, never written by the worker), `promptSendState` (`not_sent | attempted | accepted`).
 - **Observed UI and turn metadata:** `observedSelection` (`{ at, product?, modelLabel?, effortLabel?, effortControls?, deepResearchVerified?, deepResearchIframeTitle? }`), `observedTurn` (`{ at, durationLabel?, durationSeconds? }`, for example `Worked for 15m 7s` or `Research completed in 6m`).
 - **Generation and collection:** `responsePath`, `responseFormat` (`text/plain`), `generationStatus` (`completed` once generation finishes, omitted beforehand), `collectionStatus` (`complete | partial | failed`), `collectionRequiredMissing`, `collectionOptionalMissing`, `collectionBinding` (`{ conversationId, responseIndex, messageId?, turnSha256?, frameId? }`), `responseCapturePath`.
-- **Recollection state:** `recollectionNeeded`, `recollectionError`, `recollectionCompletionVerifiedAt` (UTC timestamp written only when a verified timed-out chat recollection commits), `recollectionPriorWorker` (`{ runtimeSessionName?, workerPid?, workerStartedAt?, cleanupPending?, cleanupWarnings?, cleanupAttemptCount?, cleanupRetryAt? }`).
+- **Recollection state:** `recollectionNeeded`, `recollectionError`, `recollectionCompletionVerifiedAt` (UTC timestamp written only when a verified timed-out chat recollection commits), `recollectionPriorWorker` (`{ runtimeSessionName?, workerPid?, workerStartedAt?, workerPidView?, cleanupPending?, cleanupWarnings?, cleanupAttemptCount?, cleanupRetryAt? }`).
 - **Archive and artifacts:** `archivePath`, `archiveSha256`, `archiveDeletedAfterUpload`, `artifactPaths`, `artifactsManifestPath`, `artifactFailureCount`.
 - **Notification delivery:** `notifiedAt`, `notificationEntryId`, `notificationSessionKey`, `notificationSessionFile`, `wakeupAttemptCount`, `wakeupLastRequestedAt`, `notifyClaimedAt`, `notifyClaimedBy`.
 - **Wake-up settlement and observation:** `wakeupSettledAt`, `wakeupSettledSource` (`oracle_read` tool, `oracle_status` for `/oracle-status`, or `oracle_read_command` for `/oracle-read`), `wakeupSettledSessionFile`, `wakeupSettledSessionKey`, `wakeupSettledBeforeFirstAttempt`, `wakeupObservedAt`, `wakeupObservedSource`, `wakeupObservedSessionFile`, `wakeupObservedSessionKey`.
-- **Worker, runtime, and transport:** `workerPid`, `workerNonce`, `workerStartedAt`, `logsDir`, `workerLogPath`, `runtimeId`, `runtimeSessionName`, `runtimeProfileDir`, `seedGeneration`, `relayTargetId`, `managedBrowser` (`{ endpoint, browserUrl }`).
+- **Worker, runtime, and transport:** `workerPid`, `workerNonce`, `workerStartedAt`, `workerPidView` (`{ id, pid, startedAt? }`), `logsDir`, `workerLogPath`, `runtimeId`, `runtimeSessionName`, `runtimeProfileDir`, `seedGeneration`, `relayTargetId`, `managedBrowser` (`{ endpoint, browserUrl }`).
 - **Errors and cleanup:** `error`, `errorCode`, `cleanupPending`, `cleanupAttemptCount`, `cleanupRetryAt`, `cleanupWarnings`, `lastCleanupAt`.
 
 Legacy jobs written before collection binding or session-file provenance existed remain readable: missing `collectionStatus` is treated as unknown rather than failed, and jobs without `sessionId` stay inspectable by `projectId` without wake-up rebinding.
@@ -463,11 +479,10 @@ Same-thread continuity is stored as job metadata (`chatUrl` and `conversationId`
 
 Each live persisted host session outside `print` and `json` modes runs a background poller in `extensions/oracle/lib/poller.ts` (`poller.intervalMs`, default `5000 ms` from `DEFAULT_CONFIG` in `extensions/oracle/lib/config.ts`):
 
-- **Process identity cache.** The host's own start time is cached for its lifetime; other live pids use a `2 s` (`2000 ms`) cache with `kill(pid, 0)` evicting dead entries on `ESRCH`.
-- **Batched process-table priming.** Poll scans, reconciliation, queue promotion, `wakeup-target` scans, and footer updates batch-prime pids asynchronously via `ps` (`lstart`, preserving spacing for `workerStartedAt` comparisons) or PowerShell `Get-Process` (`5 s` timeout), falling back to synchronous reads only on error; spawn waits and signal-sending checks (`readProcessStartedAtFresh`) bypass the cache.
+- **Batched worker checks.** Reconciliation, queue promotion, and footer updates read worker command lines in one asynchronous `ps` or PowerShell `Get-CimInstance` query (`5 s` timeout) and reuse them for `2 s` (`2000 ms`), falling back to a synchronous read only on error. A reused line can only leave a worker alone: declaring it dead or signalling it takes a fresh read. Linux reads `/proc/<pid>/cmdline` directly.
 - **Non-blocking tick locks.** Each scan refreshes this session's `wakeup-target` lease (stale after `2 minutes`, `120000 ms`) and attempts the global `reconcile` and `admission` locks with a `50 ms` timeout (`POLLER_LOCK_TIMEOUT_MS`) so lock contention never stalls UI ticks.
 - **Footer readiness and notifications.** Every poll re-evaluates submit prerequisites for the session footer (`oracle: ready`, `auth needed`, `browser unavailable`, `config error`) using the same error classification agents see. Only `browser_unavailable` and `config_error` emit `ui.notify` warnings—at most once per distinct state and message—while `auth_needed` updates the footer silently because its label already names `/oracle-auth`.
-- **Delivery target.** A poller delivers a job's wake-up when the job belongs to its own session, or when the job belongs to the same project and its origin session holds no live `wakeup-target` lease (`jobCanNotifyContext`). A session in another project never delivers it. Every poll releases leases that are malformed, older than `2 minutes`, or held by a process that no longer exists (`kill(pid, 0)`); the process start times behind the remaining leases are read only for a delivery decision: when a finished job of another session in the project could fall back to this one, and before claiming and committing any wake-up.
+- **Delivery target.** A poller delivers a job's wake-up when the job belongs to its own session, or when the job belongs to the same project and its origin session holds no live `wakeup-target` lease (`jobCanNotifyContext`). A session in another project never delivers it. Every poll releases leases that are malformed, older than `2 minutes`, or held by a process that no longer exists (`kill(pid, 0)`; a lease from another PID view is judged by its age alone). No poll reads the process table for another session.
 - **Driver version cache.** The `agent-browser` `0.45.0` check caches its verdict (including in-flight promises) by resolved binary path, modification time, and file size so unchanged drivers spawn once.
 - **Durable record.** Job durability sits in `${PI_ORACLE_JOBS_DIR:-/tmp}/oracle-<job-id>/` (`job.json`, `response.md`, `artifacts/`), subject to `cleanup.*` retention, `/oracle-clean`, and the lifetime of the jobs directory.
 - **Notification claims and retry schedule.** On `complete`, `failed`, or `cancelled`, the poller acquires a `60 s` claim (`ORACLE_NOTIFICATION_CLAIM_TTL_MS`, `notifyClaimedAt` / `notifyClaimedBy`) and checks activity, lifecycle, retention, and target gates (`isIdle()` and `hasPendingMessages()` defer busy sessions; hosts without them deliver immediately), allowing up to `3` attempts (`ORACLE_WAKEUP_MAX_ATTEMPTS`) at `0 s`, `15 s`, and `60 s` (`ORACLE_WAKEUP_RETRY_DELAYS_MS`).
@@ -481,7 +496,7 @@ Each live persisted host session outside `print` and `json` modes runs a backgro
 Runtime teardown, stale-job recovery, and retention pruning in `extensions/oracle/lib/jobs.ts` and `shared/job-lifecycle-helpers.mjs` are bounded and preserve completed job outputs:
 
 - **Immediate runtime teardown.** Worker `finally` blocks, `/oracle-cancel`, and `/oracle-clean` release `runtime` and `conversation` leases, close the isolated browser (`10 s` timeout on `agent-browser close`) or pinned tab, and delete `runtimeProfileDir`. Stale lock directories are swept before `reconcile` runs.
-- **Stale-job detection.** `reconcileStaleOracleJobs` marks an active job (`preparing`, `submitted`, `waiting`) failed when it has no `workerPid` after `30 s` (`30000 ms`, `ORACLE_MISSING_WORKER_GRACE_MS`), when its `workerPid` exited or mismatches `workerStartedAt`, or when its latest timestamp (`heartbeatAt`, `submittedAt`, or `createdAt`) is older than `3 minutes` (`180000 ms`, `ORACLE_STALE_HEARTBEAT_MS`).
+- **Stale-job detection.** `reconcileStaleOracleJobs` marks an active job (`preparing`, `submitted`, `waiting`) failed when it has no `workerPid` after `30 s` (`30000 ms`, `ORACLE_MISSING_WORKER_GRACE_MS`), when its worker is `dead`, or when its worker is `alive` but its latest timestamp (`heartbeatAt`, `submittedAt`, or `createdAt`) is older than `3 minutes` (`180000 ms`, `ORACLE_STALE_HEARTBEAT_MS`). A job whose worker is `unknown` is left alone (see [Worker identity](#worker-identity)).
 - **Stale terminal-cleanup workers.** Terminal jobs with `cleanupPending` use the same `3 minutes` threshold from `lastCleanupAt` (then `heartbeatAt` or `completedAt`) before `reconcileStaleOracleJobs` terminates a wedged cleanup worker and retries teardown.
 - **Bounded cleanup retries.** When teardown leaves warnings, `cleanupPending` is set, `cleanupAttemptCount` increments, and `cleanupRetryAt` schedules backoff across at most `5` total attempts: the initial attempt plus up to four retries spaced `15 s`, `1 min`, `5 min`, and `15 min` apart. On the fifth failed attempt, `cleanupPending` clears so background polls stop retrying and only an explicit `/oracle-clean` tries again (legacy jobs without `cleanupAttemptCount` get one reconciliation pass).
 - **Capped diagnostics, preserved errors.** Cleanup warnings append to `logs/worker.log`, return to command callers, and persist in `cleanupWarnings` (deduplicated and capped at `8` entries of `500 characters` each). Warnings never overwrite `error` or `errorCode` and never block retention pruning once `cleanupPending` clears, though a worker whose own `finally` teardown produced warnings skips autonomous queue promotion so resources reconcile first.

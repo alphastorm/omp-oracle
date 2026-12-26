@@ -24,8 +24,15 @@ test("scans and poller footer/readiness ticks never synchronously read process t
   const jobs = await import("../extensions/oracle/lib/jobs.ts");
   const { writeLeaseMetadata, listLeaseMetadata } = await import("../extensions/oracle/lib/locks.ts");
   const { DEFAULT_CONFIG } = await import("../extensions/oracle/lib/config.ts");
-  const { createPiHarness, createPollerCtx, createPersistedSessionManager, createJobForTest } = await import("./oracle-sanity-support.ts");
-  const children = [spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] }),
+  const { createPiHarness, createPollerCtx, createPersistedSessionManager, createJobForTest, workerStandInArgs } = await import("./oracle-sanity-support.ts");
+  const session = createPersistedSessionManager("poller-ps");
+  const sessionFile = session.getSessionFile()!;
+  t.after(() => rm(dirname(sessionFile), { recursive: true, force: true }));
+  const ctx = createPollerCtx(session, root);
+  const pi = createPiHarness();
+  await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
+  const id = await createJobForTest(DEFAULT_CONFIG, root, sessionFile);
+  const children = [spawn(process.execPath, workerStandInArgs(id, "process.stdin.resume()"), { stdio: ["pipe", "ignore", "ignore"] }),
     spawn(process.execPath, ["-e", "process.stdin.resume()"], { stdio: ["pipe", "ignore", "ignore"] })];
   t.after(async () => {
     await poller.stopAllPollers();
@@ -38,21 +45,13 @@ test("scans and poller footer/readiness ticks never synchronously read process t
     await rm(root, { recursive: true, force: true });
   });
   await Promise.all(children.map((child) => once(child, "spawn")));
-  const session = createPersistedSessionManager("poller-ps");
-  const sessionFile = session.getSessionFile()!;
-  t.after(() => rm(dirname(sessionFile), { recursive: true, force: true }));
-  const ctx = createPollerCtx(session, root);
-  const pi = createPiHarness();
-  await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
-  const id = await createJobForTest(DEFAULT_CONFIG, root, sessionFile);
-  const startedAt = children.map((child) => original("ps", ["-o", "lstart=", "-p", String(child.pid)], { encoding: "utf8" }).trim());
-  await jobs.updateJob(id, (job) => ({ ...job, workerPid: children[0].pid, workerStartedAt: startedAt[0], heartbeatAt: new Date().toISOString() }));
+  await jobs.updateJob(id, (job) => ({ ...job, workerPid: children[0].pid, heartbeatAt: new Date().toISOString() }));
   const leaseKey = "other-live-session";
   await writeLeaseMetadata("wakeup-target", leaseKey, { leaseKey, projectId: root, sessionId: join(root, "other.jsonl"),
-    processPid: children[1].pid, processStartedAt: startedAt[1], updatedAt: new Date().toISOString() });
+    processPid: children[1].pid, updatedAt: new Date().toISOString() });
   synchronousReads = 0;
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
-  assert.equal(synchronousReads, 0, "scan must asynchronously prime the worker and wake-up lease pids");
+  assert.equal(synchronousReads, 0, "scan must asynchronously prime the worker pids");
   assert.equal(jobs.readJob(id)?.status, "submitted");
   assert.ok(listLeaseMetadata<{ leaseKey: string }>("wakeup-target").some((lease) => lease.leaseKey === leaseKey));
 
@@ -69,6 +68,5 @@ test("scans and poller footer/readiness ticks never synchronously read process t
   assert.equal(synchronousReads, 0, "tick and readiness footer refreshes must prime expired identities asynchronously");
   assert.ok(ctx.ui.statuses.length > statusesBefore);
   assert.equal(ctx.ui.statuses.at(-1)?.value, "oracle: running");
-  assert.equal(jobs.readJob(id)?.workerStartedAt, startedAt[0]);
   assert.equal(jobs.readJob(id)?.status, "submitted");
 });

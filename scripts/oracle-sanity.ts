@@ -59,7 +59,6 @@ import {
     buildConversationLeaseMetadata,
     buildRuntimeLeaseMetadata,
     compareQueuedOracleJobs,
-    hasAdmissionBlockingWorker,
     jobBlocksAdmission,
     runQueuedJobPromotionPass,
 } from "../extensions/oracle/shared/job-coordination-helpers.mjs";
@@ -94,7 +93,7 @@ import {
     scrubSweetCookieSafeStoragePasswordEnv,
     sweetCookieSafeStoragePasswordScrubbedEnv,
 } from "../extensions/oracle/shared/browser-profile-helpers.mjs";
-import { closeAgentBrowserSession, isTrackedProcessAlive, runCommand, spawnDetachedNodeProcess, terminateTrackedProcess } from "../extensions/oracle/shared/process-helpers.mjs";
+import { closeAgentBrowserSession, readWorkerState, runCommand, spawnDetachedNodeProcess, stopWorkerProcess } from "../extensions/oracle/shared/process-helpers.mjs";
 import {
     acquireLock as acquireWorkerStateLock,
     createLease as createWorkerStateLease,
@@ -178,7 +177,8 @@ import {
     waitForJobState,
     waitForPath,
     waitForPidExit,
-    waitForProcessStartedAtValue,
+    withSignalsRefused,
+    workerStandInArgs,
     writeActiveJob,
     writeExecutableScript
 } from "./oracle-sanity-support.ts";
@@ -2100,14 +2100,13 @@ async function testCleanupPendingRecoveryTerminatesStaleLiveWorker(config: Oracl
   assert(job, "cleanup-pending live-worker recovery job should exist");
   const conversationId = `conversation-${randomUUID()}`;
 
-  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+  const holder = spawn(process.execPath, workerStandInArgs(jobId), {
     detached: true,
     stdio: "ignore",
   });
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "cleanup-pending live-worker recovery should expose a worker pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
   const staleAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
 
   try {
@@ -2117,7 +2116,6 @@ async function testCleanupPendingRecoveryTerminatesStaleLiveWorker(config: Oracl
       cleanupWarnings: ["stale warning"],
       conversationId,
       workerPid: holderPid,
-      workerStartedAt: holderStartedAt,
       heartbeatAt: staleAt,
       completedAt: staleAt,
       phaseAt: staleAt,
@@ -2219,18 +2217,17 @@ async function testCleanupPendingReconcileSparesFreshRecollectionWorker(config: 
   const jobId = await createTerminalJob(config, cwd, "/tmp/oracle-sanity-session-recollect-live-worker.jsonl");
   const job = readJob(jobId);
   assert(job, "recollection live-worker job should exist");
-  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], { detached: true, stdio: "ignore" });
+  const holder = spawn(process.execPath, workerStandInArgs(jobId), { detached: true, stdio: "ignore" });
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "recollection live-worker sanity should expose a worker pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
   const staleAt = new Date(Date.now() - 5 * 60 * 1000).toISOString();
   try {
     // Exactly the worker's admission write (proven behaviorally in scripts/oracle-capture-proof.mjs)
     // on a job whose predecessor cleanup finished long ago.
     await updateJob(job.id, (current) => ({
       ...current, completedAt: staleAt, phaseAt: staleAt, runtimeSessionName: `oracle-${randomUUID()}`,
-      workerPid: holderPid, workerStartedAt: holderStartedAt, cleanupPending: true, heartbeatAt: new Date().toISOString(), lastCleanupAt: undefined,
+      workerPid: holderPid, cleanupPending: true, heartbeatAt: new Date().toISOString(), lastCleanupAt: undefined,
     }));
     const untouched = await reconcileStaleOracleJobs();
     assert(!untouched.some((entry) => entry.id === jobId), "reconcile must leave a fresh recollecting worker alone");
@@ -2307,14 +2304,13 @@ async function testOracleCleanRefusesTerminalJobsWithLiveWorkers(config: OracleC
   assert(job, "oracle clean live-worker job should exist");
   const conversationId = `conversation-${randomUUID()}`;
 
-  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+  const holder = spawn(process.execPath, workerStandInArgs(jobId), {
     detached: true,
     stdio: "ignore",
   });
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "oracle clean live-worker test should expose a worker pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
 
   await mkdir(job.runtimeProfileDir, { recursive: true, mode: 0o700 });
   await acquireRuntimeLease(config, {
@@ -2338,7 +2334,6 @@ async function testOracleCleanRefusesTerminalJobsWithLiveWorkers(config: OracleC
     cleanupPending: true,
     conversationId,
     workerPid: holderPid,
-    workerStartedAt: holderStartedAt,
     heartbeatAt: new Date().toISOString(),
   }));
 
@@ -2368,15 +2363,13 @@ async function testStaleReconcileDoesNotOverwriteConcurrentCompletion(config: Or
   const cwd = process.cwd();
   const sessionId = "/tmp/oracle-sanity-session-stale-race.jsonl";
   const jobId = await createJobForTest(config, cwd, sessionId);
-  const worker = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 250)); setInterval(() => {}, 1000);"]);
+  const worker = spawn(process.execPath, workerStandInArgs(jobId, "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 250)); setInterval(() => {}, 1000);"));
   const workerPid = worker.pid;
   assert(workerPid !== undefined, "stale-race worker should expose a pid");
-  const workerStartedAt = await waitForProcessStartedAtValue(workerPid);
   const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   await updateJob(jobId, (job) => ({
     ...job,
     workerPid,
-    workerStartedAt,
     heartbeatAt: staleAt,
     submittedAt: staleAt,
   }));
@@ -2415,7 +2408,7 @@ async function testActiveCancellationDoesNotOverwriteCompletion(config: OracleCo
   const cwd = process.cwd();
   const sessionId = "/tmp/oracle-sanity-session-active-cancel.jsonl";
   const activeId = await createJobForTest(config, cwd, sessionId);
-  const worker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000); process.send('ready');"], {
+  const worker = spawn(process.execPath, workerStandInArgs(activeId, "setInterval(() => {}, 1000); process.send('ready');"), {
     stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
   let lockHandle: Awaited<ReturnType<typeof acquireLock>> | undefined;
@@ -2425,9 +2418,7 @@ async function testActiveCancellationDoesNotOverwriteCompletion(config: OracleCo
     assert(ready === "ready", "active-cancel worker should acknowledge startup");
     const workerPid = worker.pid;
     assert(workerPid !== undefined, "active-cancel worker should expose a pid");
-    const workerStartedAt = await waitForProcessStartedAtValue(workerPid);
-    assert(workerStartedAt, "active-cancel worker should have a tracked process identity");
-    await updateJob(activeId, (job) => ({ ...job, workerPid, workerStartedAt }));
+    await updateJob(activeId, (job) => ({ ...job, workerPid }));
 
     // Hold the completion writer's job lock while cancellation takes admission.
     // A SIGTERM delay is not a barrier: Windows terminates the child outright,
@@ -2473,15 +2464,13 @@ async function testCancelReconcileRacePreservesIntentionalCancellation(config: O
   const cwd = process.cwd();
   const sessionId = "/tmp/oracle-sanity-session-cancel-reconcile-race.jsonl";
   const activeId = await createJobForTest(config, cwd, sessionId);
-  const worker = spawn(process.execPath, ["-e", "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 500)); setInterval(() => {}, 1000);"]);
+  const worker = spawn(process.execPath, workerStandInArgs(activeId, "process.on('SIGTERM', () => setTimeout(() => process.exit(0), 500)); setInterval(() => {}, 1000);"));
   const workerPid = worker.pid;
   assert(workerPid !== undefined, "cancel-reconcile race worker should expose a pid");
-  const workerStartedAt = await waitForProcessStartedAtValue(workerPid);
   const staleAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
   await updateJob(activeId, (job) => ({
     ...job,
     workerPid,
-    workerStartedAt,
     heartbeatAt: staleAt,
     submittedAt: staleAt,
   }));
@@ -2561,7 +2550,7 @@ async function testQueueAdmissionPromotionAndCancellation(config: OracleConfig):
   const promoted = await promoteQueuedJobsWithinAdmissionLock({
     workerPath: "/tmp/fake-oracle-worker.mjs",
     source: "oracle-sanity-promote",
-    spawnWorkerFn: async () => ({ pid: 4242, nonce: "sanity-promoted", startedAt: "sanity-started" }),
+    spawnWorkerFn: async () => ({ pid: 4242, nonce: "sanity-promoted" }),
   });
   assert(promoted.promotedJobIds.includes(queuedId), "queued jobs should promote once runtime capacity is available");
   const promotedJob = readJob(queuedId);
@@ -2598,7 +2587,7 @@ async function testQueuedPromotionUsesPersistedConfigSnapshot(config: OracleConf
     const promoted = await promoteQueuedJobsWithinAdmissionLock({
       workerPath: "/tmp/fake-oracle-worker.mjs",
       source: "oracle-sanity-config-snapshot",
-      spawnWorkerFn: async () => ({ pid: 7777, nonce: "config-snapshot", startedAt: "config-started" }),
+      spawnWorkerFn: async () => ({ pid: 7777, nonce: "config-snapshot" }),
     });
 
     assert(promoted.promotedJobIds.includes(queuedId), "queued jobs should still promote using their persisted config snapshot");
@@ -2620,7 +2609,7 @@ async function testQueuedPromotionUsesPersistedConfigSnapshot(config: OracleConf
     const blocked = await promoteQueuedJobsWithinAdmissionLock({
       workerPath: "/tmp/fake-oracle-worker.mjs",
       source: "oracle-sanity-config-snapshot",
-      spawnWorkerFn: async () => ({ pid: 7778, nonce: "config-snapshot", startedAt: "config-started" }),
+      spawnWorkerFn: async () => ({ pid: 7778, nonce: "config-snapshot" }),
     });
     assert(!blocked.promotedJobIds.includes(blockedId), "queued promotion admission must enforce the submitted snapshot's concurrency cap instead of the changed on-disk config cap");
     assert(readJob(blockedId)?.status === "queued", "capacity-blocked queued jobs must stay queued for a later promotion pass");
@@ -2647,7 +2636,7 @@ async function testQueuedPromotionRequiresArchiveReadiness(config: OracleConfig)
   const promoted = await promoteQueuedJobsWithinAdmissionLock({
     workerPath: "/tmp/fake-oracle-worker.mjs",
     source: "oracle-sanity-archive-ready",
-    spawnWorkerFn: async () => ({ pid: 0, nonce: "unused", startedAt: undefined }),
+    spawnWorkerFn: async () => ({ pid: 0, nonce: "unused" }),
   });
   assert(!promoted.promotedJobIds.includes(queuedId), "queued jobs without a materialized archive must not promote");
   const failedJob = readJob(queuedId);
@@ -2672,7 +2661,7 @@ async function testQueuedCancellationSerializesWithPromotion(config: OracleConfi
     source: "oracle-sanity-race-promote",
     spawnWorkerFn: async () => {
       await spawnGate;
-      return { pid: 55_555, nonce: "race", startedAt: undefined };
+      return { pid: 55_555, nonce: "race" };
     },
   });
   await sleep(50);
@@ -2880,7 +2869,7 @@ async function testCancelToolAndCommandMessagesAreTruthful(config: OracleConfig)
       createdAt: new Date().toISOString(),
     });
 
-    const stuckWorker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+    const stuckWorker = spawn(process.execPath, workerStandInArgs(activeId), {
       detached: true,
       stdio: "ignore",
     });
@@ -2888,21 +2877,17 @@ async function testCancelToolAndCommandMessagesAreTruthful(config: OracleConfig)
     const stuckWorkerPid = stuckWorker.pid;
     assert(stuckWorkerPid !== undefined, `${kind} cancel message test worker should expose a pid`);
 
-    await updateJob(activeId, (job) => ({
-      ...job,
-      workerPid: stuckWorkerPid,
-      workerStartedAt: "mismatched-start-time",
-    }));
+    await updateJob(activeId, (job) => ({ ...job, workerPid: stuckWorkerPid }));
 
     const ui = createUiStub();
     const ctx = createCommandCtx({ getSessionFile: () => sessionFile } as import("@earendil-works/pi-coding-agent").ExtensionCommandContext["sessionManager"], ui);
     (ctx as { hasUI: boolean }).hasUI = false;
 
     try {
-      const message = kind === "tool"
+      const message = await withSignalsRefused(stuckWorkerPid, async () => kind === "tool"
         ? (await cancelTool.execute!("oracle-cancel-message-failed-test", { jobId: activeId }, undefined, () => { }, ctx) as { content?: Array<{ text?: string }> }).content?.[0]?.text
-        : (await cancelCommand.handler(activeId, ctx), ui.notifications.at(-1)?.message ?? pi.sentMessages.at(-1)?.content);
-      assert(readJob(activeId)?.status === "failed", `${kind} cancel message test should drive the job into failed status when worker termination is unsafe`);
+        : (await cancelCommand.handler(activeId, ctx), ui.notifications.at(-1)?.message ?? pi.sentMessages.at(-1)?.content));
+      assert(readJob(activeId)?.status === "failed", `${kind} cancel message test should drive the job into failed status when its worker cannot be stopped`);
       assert(message === `Oracle job ${activeId} failed during cancellation.`, `${kind} cancel messaging should describe failed outcomes explicitly instead of claiming cancellation succeeded`);
     } finally {
       if (isPidAlive(stuckWorkerPid)) process.kill(stuckWorkerPid, "SIGKILL");
@@ -2952,7 +2937,7 @@ async function testCancelFailureDoesNotPromoteQueuedJobs(config: OracleConfig): 
       createdAt: new Date().toISOString(),
     });
 
-    const stuckWorker = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+    const stuckWorker = spawn(process.execPath, workerStandInArgs(activeId), {
       detached: true,
       stdio: "ignore",
     });
@@ -2960,11 +2945,7 @@ async function testCancelFailureDoesNotPromoteQueuedJobs(config: OracleConfig): 
     const stuckWorkerPid = stuckWorker.pid;
     assert(stuckWorkerPid !== undefined, `${kind} cancel-failure test worker should expose a pid`);
 
-    await updateJob(activeId, (job) => ({
-      ...job,
-      workerPid: stuckWorkerPid,
-      workerStartedAt: "mismatched-start-time",
-    }));
+    await updateJob(activeId, (job) => ({ ...job, workerPid: stuckWorkerPid }));
 
     const queuedId = await createJobForTest(config, cwd, sessionFile, { initialState: "queued" });
     const ui = createUiStub();
@@ -2972,14 +2953,13 @@ async function testCancelFailureDoesNotPromoteQueuedJobs(config: OracleConfig): 
     (ctx as { hasUI: boolean }).hasUI = false;
 
     try {
-      if (kind === "tool") {
-        await cancelTool.execute!("oracle-cancel-test", { jobId: activeId }, undefined, () => { }, ctx);
-      } else {
-        await cancelCommand.handler(activeId, ctx);
-      }
+      await withSignalsRefused(stuckWorkerPid, async () => {
+        if (kind === "tool") await cancelTool.execute!("oracle-cancel-test", { jobId: activeId }, undefined, () => { }, ctx);
+        else await cancelCommand.handler(activeId, ctx);
+      });
 
       const cancelled = readJob(activeId);
-      assert(cancelled?.status === "failed", `${kind} cancellation should fail when the worker pid cannot be safely terminated`);
+      assert(cancelled?.status === "failed", `${kind} cancellation should fail when its worker cannot be stopped`);
       assert(Boolean(cancelled?.cleanupWarnings?.length), `${kind} cancellation failure should retain cleanup warnings to keep runtime admission blocked`);
       assert(listLeaseMetadata<{ jobId: string }>("runtime").some((lease) => lease.jobId === activeId), `${kind} cancellation failure should retain the runtime lease until cleanup succeeds`);
       assert(readJob(queuedId)?.status === "queued", `${kind} cancellation should not promote queued jobs when the cancelled worker is still alive`);
@@ -3069,7 +3049,7 @@ async function testQueuedPromotionKillsWorkerWhenMetadataWriteFails(config: Orac
       workerPath: "/tmp/fake-oracle-worker.mjs",
       source: "oracle-sanity-worker-write-fail",
       spawnWorkerFn: async (_workerPath, targetJobId) => {
-        const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000);"], {
+        const child = spawn(process.execPath, workerStandInArgs(targetJobId), {
           detached: true,
           stdio: "ignore",
         });
@@ -3080,7 +3060,7 @@ async function testQueuedPromotionKillsWorkerWhenMetadataWriteFails(config: Orac
         await rename(jobJsonPath, `${jobJsonPath}.bak`);
         await mkdir(jobJsonPath, { recursive: true, mode: 0o700 });
 
-        return { pid: child.pid, nonce: "write-fail", startedAt: undefined };
+        return { pid: child.pid, nonce: "write-fail" };
       },
     });
 
@@ -3110,7 +3090,7 @@ async function testQueuedPromotionToleratesWorkerStateAdvance(config: OracleConf
           heartbeatAt: new Date().toISOString(),
         }),
       }));
-      return { pid: 66_666, nonce: "worker-race", startedAt: "worker-race" };
+      return { pid: 66_666, nonce: "worker-race" };
     },
   });
 
@@ -3162,7 +3142,7 @@ async function testQueuedPromotionReusesSameJobConversationLease(config: OracleC
   const promoted = await promoteQueuedJobsWithinAdmissionLock({
     workerPath: "/tmp/fake-oracle-worker.mjs",
     source: "oracle-sanity-followup-reuse",
-    spawnWorkerFn: async () => ({ pid: 4747, nonce: "same-job-followup", startedAt: "same-job-followup" }),
+    spawnWorkerFn: async () => ({ pid: 4747, nonce: "same-job-followup" }),
   });
   assert(promoted.promotedJobIds.includes(queuedId), "queued follow-up should still promote when its own conversation lease already exists");
   const promotedJob = readJob(queuedId);
@@ -3201,7 +3181,7 @@ async function testQueuedPromotionSkipsConversationBlockedJobs(config: OracleCon
   const promoted = await promoteQueuedJobsWithinAdmissionLock({
     workerPath: "/tmp/fake-oracle-worker.mjs",
     source: "oracle-sanity-followup-promote",
-    spawnWorkerFn: async (_workerPath, jobId) => ({ pid: jobId === readyQueuedId ? 4343 : 4444, nonce: jobId, startedAt: jobId }),
+    spawnWorkerFn: async (_workerPath, jobId) => ({ pid: jobId === readyQueuedId ? 4343 : 4444, nonce: jobId }),
   });
   assert(!promoted.promotedJobIds.includes(blockedQueuedId), "conversation-blocked queued jobs should remain queued");
   assert(promoted.promotedJobIds.includes(readyQueuedId), "later eligible queued jobs should promote when an earlier follow-up is blocked");
@@ -3917,7 +3897,6 @@ async function testOraclePinOnlySourceContracts(): Promise<void> {
   const authBootstrapSource = await readFile(new URL("../extensions/oracle/worker/auth-bootstrap.mjs", import.meta.url), "utf8");
   const sharedJobCoordinationSource = await readFile(new URL("../extensions/oracle/shared/job-coordination-helpers.mjs", import.meta.url), "utf8");
   const sharedLifecycleSource = await readFile(new URL("../extensions/oracle/shared/job-lifecycle-helpers.mjs", import.meta.url), "utf8");
-  const sharedProcessSource = await readFile(new URL("../extensions/oracle/shared/process-helpers.mjs", import.meta.url), "utf8");
   assert(extensionSource.includes("if (ctx.hasUI) ctx.ui.notify"), "oracle extension should surface startup-maintenance failures through available session UI as well as stderr");
   assert(extensionSource.includes('["print", "json", "rpc"].includes(ctx.mode)'), "oracle prompt fallback should keep print/json/rpc prompt-template expansion available");
   assert(workerSource.includes("waiting for send acceptance"), "worker should surface provider rate-limit modals after clicking send instead of reporting generic send acceptance failure");
@@ -3926,12 +3905,10 @@ async function testOraclePinOnlySourceContracts(): Promise<void> {
   assert(sharedJobCoordinationSource.includes("Queued oracle archive is missing:"), "cleanup-driven promotion should fail queued jobs whose archive is missing");
   assert(!workerSource.includes("if (!existsSync(current.archivePath)) continue;"), "cleanup-driven promotion should not silently skip archive-missing queued jobs");
   assert(workerSource.includes('if (["complete", "failed", "cancelled"].includes(String(latest.status || ""))) return latest;'), "cleanup-driven promotion failure should mark killed jobs terminal even if they advanced beyond submitted");
-  assert(workerSource.includes("spawnDetachedNodeProcess"), "cleanup-driven worker promotion should capture worker start time through the shared detached-process helper");
-  assert(!workerSource.includes("workerStartedAt: undefined"), "cleanup-driven worker promotion should not drop worker start time metadata");
   assert(sharedJobCoordinationSource.includes("if (job.workerPid) return true;"), "worker-side durable handoff checks should require a persisted pid");
   assert(!sharedJobCoordinationSource.includes('if (job.status === "waiting") return true;'), "worker-side durable handoff checks should not trust phase alone without a persisted pid");
   assert(sharedLifecycleSource.includes("transitionOracleJobPhase"), "worker/extension lifecycle changes should flow through the shared lifecycle transition helper");
-  assert(workerSource.includes("await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.workerStartedAt)"), "cleanup-driven queued promotion should terminate spawned workers when metadata persistence fails");
+  assert(workerSource.includes("await stopWorkerProcess({ id: job.id, workerPid: spawnedWorker.pid })"), "cleanup-driven queued promotion should stop spawned workers when metadata persistence fails");
   assert(workerSource.includes("cleanupWarnings = await cleanupRuntime(job);"), "cleanup-driven queued promotion should tear down runtime artifacts after spawned-worker failures");
   assert(workerSource.includes('["button", "radio", "menuitemradio"].includes(candidate.kind || "")'), "worker should accept radio-style model family controls in addition to button controls");
   assert(workerSource.includes('["button", "switch"].includes(candidate.kind || "")'), "worker should treat the auto-switch control as a switch in the current ChatGPT configure modal");
@@ -3949,7 +3926,6 @@ async function testOraclePinOnlySourceContracts(): Promise<void> {
   assert(!workerSource.includes('[...browserBaseArgs(job, { withLaunchOptions: true, mode }), "open", url]'), "worker should not launch oracle browsers through agent-browser open with launch-scoped flags that conflict with unrelated sessions");
   assert(workerSource.includes("if (existing?.jobId === job.id) return true;"), "cleanup-driven queued promotion should reuse same-job conversation leases during retry");
   assert(workerSource.includes("runQueuedJobPromotionPass"), "cleanup-driven queued promotion should reuse the shared queued-promotion orchestration helper");
-  assert(sharedProcessSource.includes("terminateTrackedProcess"), "shared process helpers should centralize tracked-process termination semantics");
   assert(workerSource.includes("cleanupPending: true"), "worker should mark terminal jobs as cleanup-pending before teardown starts");
   assert(workerSource.includes("clearOracleJobCleanupState"), "worker should clear cleanup-pending through the shared lifecycle helper once teardown finishes");
 }
@@ -4540,29 +4516,33 @@ function testSharedJobCoordinationHelpers(): void {
   assert(conversationMetadata?.conversationId === "conversation-1", "shared conversation lease helpers should emit conversation metadata when a conversation id exists");
   assert(buildConversationLeaseMetadata({ id: "job-none", projectId: "/repo", sessionId: "/repo/.pi/session.jsonl" }, "2026-01-01T00:00:00.000Z") === undefined, "shared conversation lease helpers should skip jobs without a conversation id");
 
-  const liveWorker = (pid: number | undefined, startedAt?: string): boolean => pid === 42 && startedAt === "alive";
-  assert(hasAdmissionBlockingWorker({ workerPid: 42, workerStartedAt: "alive" }, liveWorker), "shared admission helper should respect live worker identities");
-  assert(!hasAdmissionBlockingWorker({ workerPid: 42, workerStartedAt: "stale" }, liveWorker), "shared admission helper should reject stale worker identities");
-  assert(jobBlocksAdmission({ status: "submitted" }, liveWorker), "shared admission helper should block active submitted jobs");
-  assert(jobBlocksAdmission({ cleanupPending: true }, liveWorker), "shared admission helper should block cleanup-pending jobs");
-  assert(jobBlocksAdmission({ workerPid: 42, workerStartedAt: "alive" }, liveWorker), "shared admission helper should block jobs with a matching live worker");
-  assert(!jobBlocksAdmission({ status: "failed", cleanupPending: false, workerPid: 42, workerStartedAt: "stale" }, liveWorker), "shared admission helper should ignore stale workers once the job is otherwise terminal and clean");
+  const id = randomUUID();
+  assert(jobBlocksAdmission({ id, status: "submitted" }), "shared admission helper should block active submitted jobs");
+  assert(jobBlocksAdmission({ id, status: "failed", cleanupPending: true }), "shared admission helper should block cleanup-pending jobs");
+  assert(!jobBlocksAdmission({ id, status: "failed", cleanupPending: false, workerPid: process.pid }), "a finished job's PID that now belongs to another process should not hold capacity");
+  assert(!jobBlocksAdmission(undefined), "a job that no longer exists should not hold capacity");
 }
 
 async function testSharedProcessHelpers(): Promise<void> {
   const fixtureDir = await mkdtemp(join(tmpdir(), "oracle-process-helpers-"));
-  const scriptPath = join(fixtureDir, "linger.mjs");
+  const scriptPath = join(fixtureDir, "run-job.mjs");
+  const configuredNode = process.env.PI_ORACLE_NODE_PATH;
   try {
     await writeFile(scriptPath, "setInterval(() => {}, 1000);\n", { encoding: "utf8", mode: 0o600 });
-    const child = await spawnDetachedNodeProcess(scriptPath, []);
-    assert(typeof child.pid === "number" && child.pid > 0, "shared process helpers should return a detached child pid");
-    assert(typeof child.startedAt === "string" && child.startedAt.length > 0, "shared process helpers should capture a stable process start identity");
-    assert(isTrackedProcessAlive(child.pid, child.startedAt), "shared process helpers should recognize a newly spawned tracked process as alive");
-    const terminated = await terminateTrackedProcess(child.pid, child.startedAt, { termGraceMs: 1_000, killGraceMs: 1_000 });
-    assert(terminated, "shared process helpers should terminate tracked detached processes");
-    await sleep(200);
-    assert(!isTrackedProcessAlive(child.pid, child.startedAt), "shared process helpers should observe the process as dead after termination");
+    const worker = { id: randomUUID(), workerPid: undefined as number | undefined };
+    worker.workerPid = await spawnDetachedNodeProcess(scriptPath, [worker.id]);
+    assert(typeof worker.workerPid === "number" && worker.workerPid > 0, "shared process helpers should return a detached child pid");
+    assert(jobBlocksAdmission({ ...worker, status: "failed" }), "a finished job should hold capacity while its worker is still running");
+    assert(await stopWorkerProcess(worker, { termGraceMs: 1_000, killGraceMs: 1_000 }) === "stopped", "shared process helpers should stop a detached worker");
+    assert(readWorkerState(worker) === "dead", "shared process helpers should observe a stopped worker as dead");
+
+    // Without a listener, a missing Node binary surfaced as an unhandled error event in the host session.
+    process.env.PI_ORACLE_NODE_PATH = join(fixtureDir, "missing-node");
+    const launch = await spawnDetachedNodeProcess(scriptPath, [worker.id]).then(() => "started", (error: NodeJS.ErrnoException) => error.code);
+    assert(launch === "ENOENT", `a worker that cannot start should reject the launch, saw ${launch}`);
   } finally {
+    if (configuredNode === undefined) delete process.env.PI_ORACLE_NODE_PATH;
+    else process.env.PI_ORACLE_NODE_PATH = configuredNode;
     await rm(fixtureDir, { recursive: true, force: true });
   }
 

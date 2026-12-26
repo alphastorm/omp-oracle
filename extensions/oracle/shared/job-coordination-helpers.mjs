@@ -5,7 +5,7 @@
 // Invariants/Assumptions: Queued jobs have durable ids/archive paths, and callers provide side-effect callbacks that preserve atomic job updates.
 
 import { existsSync } from "node:fs";
-import { isTrackedProcessAlive } from "./process-helpers.mjs";
+import { readWorkerState } from "./process-helpers.mjs";
 
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleAdmissionBlockingJobLike} OracleAdmissionBlockingJobLike */
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleConversationLeaseMetadataLike} OracleConversationLeaseMetadataLike */
@@ -50,24 +50,28 @@ export function hasDurableWorkerHandoff(job) {
 }
 
 /**
- * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
- * @returns {boolean}
+ * Record the process a launcher started. The worker registers itself before it does anything else, so whatever it has
+ * already written wins.
+ * @template {{ workerPid?: number; workerNonce?: string }} TJob
+ * @param {TJob} job
+ * @param {{ pid: number | undefined; nonce: string }} worker
+ * @returns {TJob}
  */
-export function hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
-  if (!job?.workerPid) return false;
-  return isTrackedProcessAliveFn(job.workerPid, job.workerStartedAt);
+export function recordSpawnedWorker(job, worker) {
+  return { ...job, workerPid: job.workerPid ?? worker.pid, workerNonce: job.workerNonce ?? worker.nonce };
 }
 
 /**
+ * Whether a job still occupies capacity. An active job or an unfinished cleanup does whatever its worker's state; a job
+ * that ended and finished cleaning up does only while its worker is known to be running.
  * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
  * @returns {boolean}
  */
-export function jobBlocksAdmission(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
-  return ["preparing", "submitted", "waiting"].includes(String(job?.status || "")) ||
-    job?.cleanupPending === true ||
-    hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn);
+export function jobBlocksAdmission(job) {
+  if (!job) return false;
+  return ["preparing", "submitted", "waiting"].includes(String(job.status || "")) ||
+    job.cleanupPending === true ||
+    readWorkerState(job) === "alive";
 }
 
 /**
@@ -154,7 +158,7 @@ export async function runQueuedJobPromotionPass(options) {
         continue;
       }
       if (spawnedWorker) {
-        await options.terminateSpawnedWorker(spawnedWorker).catch(() => undefined);
+        await options.terminateSpawnedWorker(spawnedWorker, queuedJob).catch(() => undefined);
       }
       if (latest && !options.isTerminalJob(latest)) {
         await options.failQueuedPromotion(latest, message, promotedAt);

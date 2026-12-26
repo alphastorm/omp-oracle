@@ -151,12 +151,16 @@ function formatActiveProgressLines(job, options = {}) {
 }
 
 /**
- * @param {{ id: string; status: string }} job
+ * @param {{ id: string; status: string; cancelRequestedAt?: string }} job
  * @returns {string}
  */
 export function formatOracleCancelOutcome(job) {
   if (job.status === "cancelled") return `Cancelled oracle job ${job.id}.`;
   if (job.status === "failed") return `Oracle job ${job.id} failed during cancellation.`;
+  if (job.cancelRequestedAt) {
+    return `Cancellation requested for oracle job ${job.id}, but its worker cannot be checked from this session, so nothing was stopped. ` +
+      "A running worker stops itself at its next heartbeat. If the job is still active in 3 minutes, cancel it again to release it.";
+  }
   return `Oracle job ${job.id} finished as ${job.status} before cancellation completed.`;
 }
 

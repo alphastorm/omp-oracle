@@ -73,7 +73,7 @@ Reviewed and not adopted:
 Merged upstream `401583f` (2026-12-11, `pi-oracle` 0.7.54) for ancestry only. Separately adopted the dependency updates, Windows environment fix, OpenRouter smoke restriction, and codemode outputs:
 
 - `6813868`: pinned transitive `minimatch` to `11.0.10` in pnpm's workspace overrides (Dependabot alert #10); Pi `1.9.1` still pins the affected `11.0.9`. `ea36e6d`: adopted Pi `1.9.1` and `typebox` `1.3.34` as the development baseline, keeping the fork's caret ranges, lockfile, and optional wildcard peers.
-- `a7be4a4`, `267a52f`, `e22b067`, and `ae2da75`: reviewed; the worker-identity changes were not adopted. Three independent reads each found a P1 in the cross-version design: an older poller rejected a new worker's token, an older recollector inherited the previous owner's identity evidence, and a reader with an unreadable or foreign process view could declare a live worker dead. See [Deferred: worker identity across versions](#deferred-worker-identity-across-versions) below.
+- `a7be4a4`, `267a52f`, `e22b067`, and `ae2da75`: reviewed; the worker-identity changes were not adopted. Three independent reads each found a P1 in the cross-version design: an older poller rejected a new worker's token, an older recollector inherited the previous owner's identity evidence, and a reader with an unreadable or foreign process view could declare a live worker dead. The fork later fixed the underlying defects its own way, by command line instead of start time: see [Worker identity](ARCHITECTURE.md#worker-identity).
   - Also not adopted: the Windows browser environment projection and private header config (the fork uses its narrower allowlist), the Windows cancel-marker path (the fork uses signals), and the `JobWatcher` change (the fork retains its poller for readiness and wake-ups).
 - `b9fbc91`: matched allowed `AGENT_BROWSER_*` environment names without regard to case for Windows. Did not adopt the replacement cache, denylist, or removal of the npm OS allowlist; the fork uses the driver on `PATH` and preserves its own platform and isolation policy. Left `~\` home-path expansion unchanged for a separate fix.
 - `342d5bb`: rejected OpenRouter in the smoke harness and adapted Pi codemode's output schemas and structured results to the fork's five tools (`oracle_auth` replaces upstream's `oracle_status`). Kept the fork's input schemas, nine presets, preset aliases, config paths, tool text, and `details.job` rather than replacing the existing payloads. Both read paths keep the 4,000-UTF-16-unit preview and back up one unit only if the cut would split a surrogate pair. Did not adopt Pi's truncation helpers, the 50 KiB preview, or the UTF-8 byte slicing in `fbbed3e` and `6b454ae`: the fork keeps its existing preview budget.
@@ -82,35 +82,6 @@ Merged upstream `401583f` (2026-12-11, `pi-oracle` 0.7.54) for ancestry only. Se
 - `2cb1083`: no lazy `modern-tar` import to port; the fork lists smoke archives with `tar`.
 - `aeb20bb`: no bundled driver or install metadata change; the fork uses the driver on `PATH` and already declares Windows installation.
 - `7ece5a3` and `27ee159`: did not adopt the IPC launch handshake or file-based cancel watcher; the fork retains its detached launches and signal-based shutdown.
-
-#### Deferred: worker identity across versions
-
-The four worker-identity commits (`a7be4a4`, `267a52f`, `e22b067`, `ae2da75`) are not ported until a design meets the requirements below. They come from the three independent reads of [#74](https://github.com/alphastorm/omp-oracle/pull/74). Each read found a path that deletes an archive and releases leases while the worker still uses them.
-
-- **One job store, several versions.**
-  - Tests cover old pollers reading new jobs, new pollers reading old jobs, and an old recollector taking over a new record.
-  - Identity evidence is bound to the exact owner generation and discarded when ownership changes.
-  - Either the reader and writer roll out and roll back compatibly, or incompatible readers are stopped before new tokens are written.
-  - Ownership is persisted before a spawned worker touches resources. A failed handoff never leaves a live worker invisible to cancellation.
-- **PID reuse and legacy records.**
-  - `alive`, `dead` and `unknown` stay distinct. Neither a reused PID nor a matching coarse start time identifies the worker.
-  - Legacy and tokenless records, including a PID an old launcher persisted before the worker's first heartbeat, get a recovery path for stranded admission slots. Elapsed time alone never proves exit.
-- **Clock domains.** Start and observation evidence are compared only within a proven common, stable clock domain. On Linux, a wall-clock step changes `ps lstart` for the same live process.
-- **Process views.**
-  - A common PID view is verified independently of whether start times can be compared.
-  - Unreadable procfs and foreign or virtualized boot IDs are not proof of death.
-  - A local `ESRCH` counts only in a verified common PID view. There it establishes absence even when different time namespaces prevent comparing start ticks.
-  - Tests cover sibling containers, denied reads, and different boot-ID and time-namespace views.
-- **Signalling and cleanup.**
-  - The check-to-signal race is closed for both TERM and KILL; a fresh check followed by a raw-PID signal is not atomic.
-  - Unknown ownership never authorizes a signal, terminal cleanup, archive deletion, lease release or wake-up reassignment.
-  - A pending cancellation retries when verification becomes possible, even while the heartbeat is fresh.
-
-Until then, three known defects remain:
-
-- an unverifiable live worker can be treated as dead;
-- POSIX start tokens depend on the time zone and locale;
-- termination polls `ps` repeatedly.
 
 ### 2026-12-03 — upstream `38dfc47` (`pi-oracle` 0.7.44)
 

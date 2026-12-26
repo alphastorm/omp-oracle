@@ -6,7 +6,8 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { resolveNodeExecutable } from "../shared/process-helpers.mjs";
+import { recordSpawnedWorker } from "../shared/job-coordination-helpers.mjs";
+import { resolveNodeExecutable, stopWorkerProcess } from "../shared/process-helpers.mjs";
 import { sharedBrowserCleanupFields, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import { readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -54,7 +55,6 @@ import {
   resolveArchiveInputs,
   shouldAdvanceQueueAfterCancellation,
   spawnWorker,
-  terminateWorkerPid,
   updateJob,
   type OracleJob,
 } from "./jobs.js";
@@ -1264,11 +1264,8 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
             workerSpawned = true;
             const worker = spawnedWorker;
             job = await updateJob(job.id, (current) => ({
-              ...current,
+              ...recordSpawnedWorker(current, worker),
               archiveSha256: currentArchive.sha256,
-              workerPid: worker.pid,
-              workerNonce: worker.nonce,
-              workerStartedAt: worker.startedAt,
             }));
           }, { signal });
           if (!job || !archive) throw new Error(`Oracle submission ${jobId} did not persist job metadata durably`);
@@ -1288,7 +1285,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
             return buildOracleSubmitResult(latest, archive, false);
           }
           if (spawnedWorker) {
-            await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.startedAt).catch(() => undefined);
+            await stopWorkerProcess({ id: jobId, workerPid: spawnedWorker.pid }).catch(() => undefined);
           }
           if (job && (!latest || !isTerminalOracleJob(latest))) {
             latest = await settleFailedSubmission(latest ?? job, effective);

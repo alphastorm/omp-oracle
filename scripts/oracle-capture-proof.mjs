@@ -143,7 +143,7 @@ try {
     function jobBlocksAdmission() { return false; }
     async function tryAcquireRuntimeLeaseForJob() { return true; }
     async function tryAcquireConversationLeaseForJob() { return true; }
-    function readProcessStartedAt() { return 'synthetic'; }
+    function describeOwnWorker() { return { workerPid: process.pid, workerStartedAt: 'synthetic' }; }
     function randomUUID() { return crypto.randomUUID(); }
     async function log() {}
     async function heartbeat() {}
@@ -774,7 +774,7 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
           }
         }
       },
-      withLock, readProcessStartedAt: () => 'fixture-start', randomUUID: () => 'fixture-session',
+      withLock, describeOwnWorker: () => ({ workerPid: process.pid, workerStartedAt: 'fixture-start' }), randomUUID: () => 'fixture-session',
       jobBlocksAdmission: () => false, usesSharedBrowser: () => true,
       assertAgentBrowserVersionSupported: async () => {}, assertManagedBrowserUnchanged: async () => {},
       tryAcquireRuntimeLeaseForJob: async () => { events.calls.push('runtime-lease'); return true; },

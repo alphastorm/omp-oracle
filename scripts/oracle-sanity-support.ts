@@ -5,7 +5,7 @@
 // Invariants/Assumptions: Helpers run from the repository root with isolated PI_ORACLE_STATE_DIR/PI_ORACLE_JOBS_DIR and should fail loudly on drift.
 
 import { createHash, randomUUID } from "node:crypto";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { chmod, mkdir, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -130,22 +130,22 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-export function readProcessStartedAt(pid: number | undefined): string | undefined {
-  if (!pid || pid <= 0) return undefined;
+/** Arguments for a Node process that stands in for `jobId`'s worker: like every real one, its command line reads `run-job.mjs <job id>`. */
+export function workerStandInArgs(jobId: string, script = "setInterval(() => {}, 1000);"): string[] {
+  return ["-e", script, "run-job.mjs", jobId];
+}
+
+/** Runs `action` while this process may check `pid` but not signal it, as if it belonged to another user. */
+export async function withSignalsRefused<T>(pid: number, action: () => Promise<T>): Promise<T> {
+  const kill = process.kill;
+  process.kill = (target, signal) => {
+    if (target === pid && signal !== 0) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" });
+    return kill.call(process, target, signal);
+  };
   try {
-    if (process.platform === "win32") {
-      const startedAt = execFileSync("powershell.exe", [
-        "-NoLogo",
-        "-NoProfile",
-        "-Command",
-        `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`,
-      ], { encoding: "utf8" }).trim();
-      return startedAt || undefined;
-    }
-    const startedAt = execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8" }).trim();
-    return startedAt || undefined;
-  } catch {
-    return undefined;
+    return await action();
+  } finally {
+    process.kill = kill;
   }
 }
 
@@ -166,16 +166,6 @@ export async function waitForPidExit(pid: number | undefined, timeoutMs = 5_000)
     await sleep(100);
   }
   return !isPidAlive(pid);
-}
-
-export async function waitForProcessStartedAtValue(pid: number | undefined, timeoutMs = 2_000): Promise<string | undefined> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const startedAt = readProcessStartedAt(pid);
-    if (startedAt) return startedAt;
-    await sleep(25);
-  }
-  return readProcessStartedAt(pid);
 }
 
 export async function pathExists(path: string): Promise<boolean> {

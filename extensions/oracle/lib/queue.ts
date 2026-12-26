@@ -10,15 +10,16 @@ import {
   compareQueuedOracleJobs,
   hasDurableWorkerHandoff,
   isQueuedOracleJob,
+  recordSpawnedWorker,
   runQueuedJobPromotionPass,
 } from "../shared/job-coordination-helpers.mjs";
 import { transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
 import { loadOracleConfig } from "./config.js";
 import { withLock } from "./locks.js";
-import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, shouldRemoveJobArchive, spawnWorker, terminateWorkerPid, updateJob, type OracleJob } from "./jobs.js";
+import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, shouldRemoveJobArchive, spawnWorker, updateJob, type OracleJob } from "./jobs.js";
 import { cleanupRuntimeArtifacts, releaseRuntimeLease, tryAcquireConversationLease, tryAcquireRuntimeLease } from "./runtime.js";
 import { sharedBrowserCleanupFields } from "../shared/managed-browser-helpers.mjs";
-import { primeProcessStartedAt } from "../shared/process-helpers.mjs";
+import { primeProcessCommands, stopWorkerProcess } from "../shared/process-helpers.mjs";
 
 export interface OracleQueuePosition {
   position: number;
@@ -113,18 +114,13 @@ export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueue
     },
     spawnWorker: async (job) => spawnWorkerFn(options.workerPath, job.id),
     persistWorker: async (job, worker) => {
-      await updateJob(job.id, (latest) => ({
-        ...latest,
-        workerPid: worker.pid,
-        workerNonce: worker.nonce,
-        workerStartedAt: worker.startedAt,
-      }));
+      await updateJob(job.id, (latest) => recordSpawnedWorker(latest, worker));
     },
     hasDurableWorkerHandoff,
     isTerminalJob: isTerminalOracleJob,
     failQueuedPromotion,
-    terminateSpawnedWorker: async (worker) => {
-      await terminateWorkerPid(worker.pid, worker.startedAt);
+    terminateSpawnedWorker: async (worker, job) => {
+      await stopWorkerProcess({ id: job.id, workerPid: worker.pid });
     },
     cleanupAfterFailure: async ({ job, at, spawnedWorker, runtimeLeaseAcquired, conversationLeaseAcquired }) => {
       const cleanupReport = await cleanupRuntimeArtifacts({
@@ -147,7 +143,7 @@ export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueue
 }
 
 export async function promoteQueuedJobs(options: PromoteQueuedJobsOptions): Promise<{ promotedJobIds: string[] }> {
-  await primeProcessStartedAt(listOracleJobDirs().map((dir) => readJob(dir)?.workerPid));
+  await primeProcessCommands(listOracleJobDirs().map((dir) => readJob(dir)?.workerPid));
   return withLock("admission", "global", { processPid: process.pid, source: options.source }, async () => {
     return promoteQueuedJobsWithinAdmissionLock(options);
   }, { timeoutMs: options.lockTimeoutMs });

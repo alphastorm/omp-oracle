@@ -1,14 +1,27 @@
 import type { ChildProcess, SpawnOptions } from "node:child_process";
 
-export interface OracleTrackedProcessOptions {
-  termGraceMs?: number;
-  killGraceMs?: number;
-}
-
-export interface OracleDetachedProcessHandle {
-  pid: number | undefined;
+/** What a worker records about the processes its PID can be looked up among. */
+export interface OracleWorkerPidView {
+  id: string;
+  pid: number;
   startedAt?: string;
 }
+
+export interface OracleWorkerRegistration {
+  workerPid: number;
+  workerStartedAt: string | undefined;
+  workerPidView: OracleWorkerPidView;
+}
+
+/** The part of a job that identifies its worker. */
+export interface OracleWorkerProcess {
+  id: string;
+  workerPid?: number;
+  workerStartedAt?: string;
+  workerPidView?: OracleWorkerPidView;
+}
+
+export type OracleWorkerState = "alive" | "dead" | "unknown";
 
 export interface OracleRunCommandOptions extends SpawnOptions {
   /** Terminate the process tree after this long; unset or 0 means no deadline. */
@@ -50,15 +63,14 @@ export declare function closeAgentBrowserSession(
 export declare function killProcessTree(child: ChildProcess): void;
 export declare function killProcess(child: ChildProcess): void;
 export declare function runCommand(command: string, args: string[], options?: OracleRunCommandOptions): Promise<OracleRunCommandResult>;
-export declare function readProcessStartedAt(pid: number | undefined): string | undefined;
-export declare function readProcessStartedAtFresh(pid: number | undefined): string | undefined;
-export declare function primeProcessStartedAt(pids: Iterable<number | undefined>): Promise<void>;
+export declare function readProcessStartMs(pid: number | undefined): number | undefined;
+export declare function readPidView(): string | undefined;
+export declare function describeOwnWorker(): OracleWorkerRegistration;
+export declare function primeProcessCommands(pids: Iterable<number | undefined>): Promise<void>;
 export declare function isProcessAlive(pid: number | undefined): boolean;
-export declare function isTrackedProcessAlive(pid: number | undefined, startedAt?: string): boolean;
-export declare function waitForProcessStartedAt(pid: number | undefined, timeoutMs?: number): Promise<string | undefined>;
-export declare function terminateTrackedProcess(
-  pid: number | undefined,
-  startedAt?: string,
-  options?: OracleTrackedProcessOptions,
-): Promise<boolean>;
-export declare function spawnDetachedNodeProcess(scriptPath: string, args?: string[]): Promise<OracleDetachedProcessHandle>;
+export declare function readWorkerState(worker: OracleWorkerProcess, options?: { fresh?: boolean }): OracleWorkerState;
+export declare function stopWorkerProcess(
+  worker: OracleWorkerProcess,
+  options?: { termGraceMs?: number; killGraceMs?: number },
+): Promise<"stopped" | "running" | "unknown">;
+export declare function spawnDetachedNodeProcess(scriptPath: string, args?: string[]): Promise<number | undefined>;

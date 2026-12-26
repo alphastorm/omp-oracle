@@ -1,11 +1,13 @@
+import type { OracleWorkerProcess } from "./process-helpers.mjs";
+
 export interface OracleDurableWorkerHandoffJobLike {
   status?: string;
   workerPid?: number;
 }
 
-export interface OracleAdmissionBlockingJobLike extends OracleDurableWorkerHandoffJobLike {
+export interface OracleAdmissionBlockingJobLike extends OracleWorkerProcess {
+  status?: string;
   cleanupPending?: boolean;
-  workerStartedAt?: string;
 }
 
 export interface OracleRuntimeLeaseMetadataLike {
@@ -52,7 +54,7 @@ export interface OracleQueuedPromotionOptions<TJob extends { id: string; archive
   hasDurableWorkerHandoff?: (job: TJob | undefined) => boolean;
   isTerminalJob: (job: TJob) => boolean;
   failQueuedPromotion: (job: TJob, message: string, at: string) => Promise<void>;
-  terminateSpawnedWorker: (worker: TWorker) => Promise<void>;
+  terminateSpawnedWorker: (worker: TWorker, job: TJob) => Promise<void>;
   cleanupAfterFailure: (context: OracleQueuedPromotionFailureContext<TJob, TWorker>) => Promise<OracleQueuedPromotionFailureOutcome>;
   onDurableHandoff?: (job: TJob, latest?: TJob) => Promise<void> | void;
 }
@@ -64,14 +66,11 @@ export declare function compareQueuedOracleJobs(
   right: { createdAt: string; queuedAt?: string; id: string },
 ): number;
 export declare function hasDurableWorkerHandoff(job: OracleDurableWorkerHandoffJobLike | undefined): boolean;
-export declare function hasAdmissionBlockingWorker(
-  job: OracleAdmissionBlockingJobLike | undefined,
-  isTrackedProcessAliveFn?: (pid: number | undefined, startedAt?: string) => boolean,
-): boolean;
-export declare function jobBlocksAdmission(
-  job: OracleAdmissionBlockingJobLike | undefined,
-  isTrackedProcessAliveFn?: (pid: number | undefined, startedAt?: string) => boolean,
-): boolean;
+export declare function recordSpawnedWorker<TJob extends { workerPid?: number; workerNonce?: string }>(
+  job: TJob,
+  worker: { pid: number | undefined; nonce: string },
+): TJob;
+export declare function jobBlocksAdmission(job: OracleAdmissionBlockingJobLike | undefined): boolean;
 export declare function buildRuntimeLeaseMetadata(
   job: { id: string; runtimeId: string; runtimeSessionName: string; runtimeProfileDir: string; projectId: string; sessionId: string },
   createdAt: string,
