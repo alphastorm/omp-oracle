@@ -15,7 +15,15 @@ export function archiveTurns(fileName) {
   return [...new Set(named.map((node) => node.closest('[data-message-author-role="user"]') || node.closest('[data-turn-key]')).filter(Boolean))];
 }
 
-export function captureScopedResponse({ responseIndex = 0, messageId, report = false, conversationId, anchorFileName } = {}, archiveTurnsOf = undefined) {
+// Whether a reply on the page is a progress message ("I'll unpack the archive first."). ChatGPT posts them while it works, and
+// they stay on the page as replies of their own, folded away under "Worked for …". Unlike the answer of their exchange, they
+// carry neither data-response-body nor a message ID (observed 2026-12-25). Closure-free like captureScopedResponse.
+export function isProgressMessage(node) {
+  const reply = '[data-response-body],[data-message-id],[data-chatgpt-selection-message-id]';
+  return Boolean(node?.closest('[data-turn-key]')?.querySelector('[data-response-body]')) && !node.matches(reply) && !node.querySelector(reply);
+}
+
+export function captureScopedResponse({ responseIndex = 0, messageId, report = false, conversationId, anchorFileName } = {}, archiveTurnsOf = undefined, isProgress = undefined) {
   const doc = document;
   // The conversation is read in the same evaluation as the turn, so a navigation can never pair one
   // conversation's location with another conversation's turn. A report frame is a cross-origin
@@ -30,7 +38,7 @@ export function captureScopedResponse({ responseIndex = 0, messageId, report = f
   const nodes = [...doc.querySelectorAll(assistantSelector)].filter((node) => !node.parentElement?.closest(assistantSelector));
   const headings = [...doc.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')]
     .filter((node) => /^ChatGPT said:/.test(node.textContent?.trim() || "") || node.getAttribute('data-conversation-role') === 'assistant');
-  const headingRoots = headings.map((heading) => heading.nextElementSibling);
+  const headingRoots = headings.map((heading) => heading.nextElementSibling).filter((node) => !isProgress?.(node));
   const responseRoots = headingRoots.some((node) => (node?.textContent || '').trim()) ? headingRoots : nodes;
   // The earlier shell marks a message with data-message-id; the redesigned one marks the turn root
   // after its "ChatGPT said:" heading with data-chatgpt-selection-message-id.
@@ -287,7 +295,7 @@ export function captureScopedResponse({ responseIndex = 0, messageId, report = f
 }
 
 export function captureExpression(options = {}, frameDocument = false) {
-  const call = `(${captureScopedResponse.toString()})(${JSON.stringify(options)}, ${archiveTurns.toString()})`;
+  const call = `(${captureScopedResponse.toString()})(${JSON.stringify(options)}, ${archiveTurns.toString()}, ${isProgressMessage.toString()})`;
   return frameDocument ? `(() => { const document = frames[0]?.document || globalThis.document; return ${call}; })()` : call;
 }
 
@@ -295,7 +303,7 @@ export function captureExpression(options = {}, frameDocument = false) {
 // captureScopedResponse binds), so a navigation can never pair one conversation's location with
 // another conversation's turns: a page on another conversation reports only where it is.
 // `archiveFileName` also reports how many user turns show this job's archive.
-export function observeConversationTurns({ conversationId, stopSelector, archiveFileName } = {}, archiveTurnsOf = undefined) {
+export function observeConversationTurns({ conversationId, stopSelector, archiveFileName } = {}, archiveTurnsOf = undefined, isProgress = undefined) {
   const href = String(location.href);
   const observed = location.pathname.match(/\/(?:c|chat)\/([A-Za-z0-9-]+)$/i)?.[1];
   if (conversationId !== undefined && observed !== conversationId) return { href, conversationId: observed, onConversation: false, messages: [] };
@@ -319,7 +327,9 @@ export function observeConversationTurns({ conversationId, stopSelector, archive
   const assistantSelector = '[data-message-author-role="assistant"], [data-testid="assistant-message"]';
   const headingMessages = [...document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role="heading"]')]
     .filter((node) => /^ChatGPT said:/.test((node.textContent || '').trim()) || node.getAttribute('data-conversation-role') === 'assistant')
-    .map((heading) => ({ text: renderText(heading.nextElementSibling) }));
+    .map((heading) => heading.nextElementSibling)
+    .filter((node) => !isProgress?.(node))
+    .map((node) => ({ text: renderText(node) }));
   const nodeMessages = [...document.querySelectorAll(assistantSelector)]
     .filter((node) => !node.parentElement?.closest(assistantSelector))
     .map((node) => ({ text: renderText(node) }));
@@ -337,7 +347,7 @@ export function observeConversationTurns({ conversationId, stopSelector, archive
 }
 
 export function observeConversationExpression(options = {}) {
-  return `(${observeConversationTurns.toString()})(${JSON.stringify(options)}, ${archiveTurns.toString()})`;
+  return `(${observeConversationTurns.toString()})(${JSON.stringify(options)}, ${archiveTurns.toString()}, ${isProgressMessage.toString()})`;
 }
 
 // The research widget is an Apps SDK frame: the host hands it the finished report message as its

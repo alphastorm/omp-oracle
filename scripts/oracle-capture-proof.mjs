@@ -570,6 +570,14 @@ ${exchange('o1', 'Review this <span>context-nav.tar.zst</span>', 'own-1', text, 
       assistants:document.querySelectorAll('[data-conversation-role="assistant"]').length,
       legacy:document.querySelectorAll('[data-message-author-role="assistant"],[data-testid="assistant-message"]').length})`),
       { exchanges: 1, users: 1, assistants: 1, legacy: 0 });
+    // Observed on a finished Pro job on 2026-12-25: progress messages stay in the exchange as replies of their own, folded away.
+    const progress = ['I’ll unpack the archive first.', 'I counted the lines.'].map((text) => `<h4 data-conversation-role="assistant">ChatGPT said:</h4><div data-markdown-text-style="assistant-message">${text}</div>`).join('');
+    const steppedPage = windowedPage.replace('<div><h4 data-conversation-role="assistant">', `<div style="height:0;overflow:hidden">${progress}</div><div><h4 data-conversation-role="assistant">`);
+    await evaluate(`document.body.innerHTML=${JSON.stringify(steppedPage)}`);
+    const stepped = await evaluate(captureExpression({ conversationId: 'windowed', responseIndex: 0, anchorFileName: 'context-windowed.tar.zst' }));
+    assert.deepEqual([stepped.rawText.trim(), stepped.messageId], ['WINDOWED REPLY', 'windowed-reply'], 'Progress messages do not make the answer ambiguous');
+    assert.deepEqual((await evaluate(observeConversationExpression({ conversationId: 'windowed' }))).messages, [{ text: 'WINDOWED REPLY' }], 'Progress messages do not shift the answer');
+    await evaluate(`document.body.innerHTML=${JSON.stringify(windowedPage)}`);
     const windowedResults = [];
     for (const mode of ['collect', 'recollect']) {
       const directory = join(root, `windowed-${mode}`);

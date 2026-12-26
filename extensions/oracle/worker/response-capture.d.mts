@@ -128,9 +128,11 @@ export interface OracleCollectionOutcome {
 
 /** Browser-side: the user-turn elements showing the file name (DOM nodes, typed loosely because the worker has no DOM lib). */
 export declare function archiveTurns(fileName: string): unknown[];
-export declare function captureScopedResponse(options?: OracleCaptureOptions, archiveTurnsOf?: typeof archiveTurns): OracleScopedCapture;
+/** Browser-side: whether a reply is one of the progress messages that stay beside the answer of their exchange. */
+export declare function isProgressMessage(node: any): boolean;
+export declare function captureScopedResponse(options?: OracleCaptureOptions, archiveTurnsOf?: typeof archiveTurns, isProgress?: typeof isProgressMessage): OracleScopedCapture;
 export declare function captureExpression(options?: OracleCaptureOptions, frameDocument?: boolean): string;
-export declare function observeConversationTurns(options?: { conversationId?: string; stopSelector?: string; archiveFileName?: string }, archiveTurnsOf?: typeof archiveTurns): OracleConversationObservation;
+export declare function observeConversationTurns(options?: { conversationId?: string; stopSelector?: string; archiveFileName?: string }, archiveTurnsOf?: typeof archiveTurns, isProgress?: typeof isProgressMessage): OracleConversationObservation;
 export declare function observeConversationExpression(options?: { conversationId?: string; stopSelector?: string; archiveFileName?: string }): string;
 export declare function readResearchReportState(): OracleResearchReportState | undefined;
 export declare function resolveResearchCitations(markdown: string, references?: OracleResearchReference[]): OracleResolvedCitations;

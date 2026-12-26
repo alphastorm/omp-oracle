@@ -273,7 +273,7 @@ test('reasoning-time labels convert to seconds only when they carry a duration',
 // heading text exactly, saw no assistant turn, and a finished Deep Research job waited 80 minutes
 // for a turn it could not see. Headings are matched by prefix now.
 test('turn headings match by prefix so the hidden print-formatting suffix is ignored', () => {
-  const reply = { cloneNode: () => ({ innerText: 'Launched.' }), innerText: 'Launched.' };
+  const reply = plainReply('Launched.');
   const heading = (text) => ({ textContent: text, getAttribute: () => null, nextElementSibling: reply });
   const location = { href: 'https://chatgpt.com/c/abc123', pathname: '/c/abc123' };
   const observe = (headings) => new Function('document', 'location',
@@ -320,6 +320,18 @@ test('assistant conversation-role headings bind capture without legacy message n
   const result = new Function('document', 'return ' + captureExpression({ responseIndex: 0 }))(headingDocument([heading]));
   assert.equal(result.rawText, 'Bound role-marked reply.');
   assert.equal(result.markdown, 'Bound role-marked reply.');
+});
+
+test('progress messages of an answered exchange are not replies', () => {
+  const messages = ['I’ll unpack the archive first.', 'I counted 280 lines.', 'LINES: 280'].map(plainReply);
+  const answer = messages.at(-1);
+  const read = (exchange) => {
+    for (const message of messages) Object.assign(message, { closest: () => exchange, matches: () => message === answer });
+    const headings = messages.map((message) => ({ textContent: 'ChatGPT said:ChatGPT', getAttribute: () => 'assistant', nextElementSibling: message }));
+    return new Function('document', 'location', 'return ' + observeConversationExpression({}))(headingDocument(headings), { href: '', pathname: '/c/abc123' }).messages;
+  };
+  assert.deepEqual(read({ querySelector: () => answer }), [{ text: 'LINES: 280' }]);
+  assert.equal(read({ querySelector: () => null }).length, 3, 'without an answer yet, the page shows what it shows');
 });
 
 test('assistant conversation-role headings exclude archive mentions from user-turn binding', () => {
