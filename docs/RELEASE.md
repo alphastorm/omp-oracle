@@ -113,6 +113,109 @@ Fork entries appear first, newest first, and each entry records what was observe
 
 Recorded by the fork under the `omp-oracle` name, on the maintainer's macOS workstation. Artifact run ids are stored under the gitignored `.artifacts/` root.
 
+#### 0.4.20 (2026-12-25, `5959a4c`)
+
+Times below are UTC, on 2026-12-26.
+
+- Scope, pull requests merged since 0.4.19:
+  - ChatGPT's changed page: [#88](https://github.com/alphastorm/omp-oracle/pull/88) `ed44106`
+    walks the six-stop power slider by position, [#89](https://github.com/alphastorm/omp-oracle/pull/89)
+    `5959a4c` acknowledges the notice that Pro consumes usage faster, and
+    [#87](https://github.com/alphastorm/omp-oracle/pull/87) `a068626` waits 2 minutes instead of
+    20 s for a sent message to be accepted.
+  - [#85](https://github.com/alphastorm/omp-oracle/pull/85) `fa75714`: workers are identified by
+    command line, a job whose worker cannot be checked or stopped is left alone, and cancelling
+    reaches a worker through its job record.
+    [#86](https://github.com/alphastorm/omp-oracle/pull/86) `708fdc0`: `session_outdated`.
+  - [#80](https://github.com/alphastorm/omp-oracle/pull/80) `5d64ec9`: macOS cookies from custom
+    Chrome data directories. [#77](https://github.com/alphastorm/omp-oracle/pull/77) `3232b07`:
+    structured tool results in Pi codemode.
+  - Upstream: [#74](https://github.com/alphastorm/omp-oracle/pull/74) ports selected fixes up to
+    `pi-oracle` 0.7.54 and [#82](https://github.com/alphastorm/omp-oracle/pull/82) merges the
+    0.7.62 ancestry.
+  - Dependencies and tests: #71, #72, #79, #81, #83, #84. `@steipete/sweet-cookie` moves to 0.6.0.
+- Preconditions: the design proposal #17 was open and is not part of this release; no dependency
+  alert was open. Upstream `main` was `83f555e`, two commits past the merged ancestry (its smoke
+  runs' default model); neither is ported. No oracle worker, non-terminal job, or Chrome on the
+  managed profile was running.
+- Independent review of #85: three reviewers, two rounds. The first read found 14 distinct
+  problems, seven of them fixed there. The second, limited to those fixes, found ten more: eight
+  fixed, six of them with a regression test, and two accepted. The last batch was not sent back
+  for another read.
+- The live checks found three defects before the release. All ran through the normal worker on
+  throwaway copies of the managed profile, with `agent-browser` 0.45.0 on Oh My Pi 19.8.14:
+  - `192ebedf` instant failed 20 s after Send on a slow connection, with the composer empty and
+    Send disabled: the message was still on its way. #87 followed.
+  - A preset proof on the prep commit `9f6cd9e` was stopped after three presets. `8c96921d`
+    pro_standard and `e32f4fe7` pro_extended failed with `Unknown thinking-effort slider position:
+    Light`; nothing was sent. #88 followed.
+  - A proof on `ed44106` passed 6 of 8. `4b2b7e10` pro_standard and `40faf618` pro_extended
+    reached Pro, and their messages were held behind the usage notice. #89 followed.
+- Other live checks from source:
+  - `ad1cb47b` instant was cancelled from a second session in another time zone while it
+    configured the model. The cancel took 0.4 s and left no worker, archive, or lease.
+  - `673e1e23` instant completed. `393a10fe`, a follow-up in the same conversation, completed at
+    response index 1 while `/oracle-clean` removed its first job; its conversation lease stayed.
+  - `e938aae8` deep_research, 84.5 s, on the release commit: report read from the widget frame,
+    native export collected (524 bytes).
+- Prep commit `9f6cd9e` (`chore(release): prepare omp-oracle 0.4.20`) was pushed before #88 and #89;
+  the proof, the gate, and the tag use `5959a4c`. Hosted CI passed on it (run
+  [51885581425](https://github.com/alphastorm/omp-oracle/actions/runs/51885581425)).
+- Preset proof on `5959a4c`, one runner invocation (8/8), on a fresh throwaway copy. The usual
+  local proof model was not used; a hosted model drove the proof.
+  - Jobs, creation to completion: `96ec628e` pro_standard 65.2 s, `a99cf47d` pro_extended 32.7 s,
+    `a46e1376` thinking_light 34.3 s, `623bc787` thinking_standard 34.0 s, `560bad9e`
+    thinking_extended 33.6 s, `0e9960e1` thinking_heavy 34.3 s, `d2d6be58` instant 36.0 s,
+    `5024a240` instant_auto_switch 37.8 s.
+  - Stops: Pro at 6 of 6; light and standard thinking at 2 of 6 (`6.2 Sol Medium`), extended at
+    3 of 6 (`6.2 Sol High`), heavy at 5 of 6 (`6.3 Astra Medium`); Instant at 1 of 6. The first
+    job started on Instant and met the usage notice; the second Pro job in the same profile did
+    not. No job reopened the picker or took a stale-stop or missing-turn reload.
+- `release:check` passed on `5959a4c` in 606 s: `verify:oracle` (187 helper tests, 4 site tests,
+  3 documentation tests, the three typechecks, sanity, `pack:check` with 96 files), the capture
+  proof (synthetic, zero sends), the preset check, and doctor.
+  - Crabbox macOS: platform-build 221.3 s, real-extension 5.2 s. Ubuntu: 220.7 s and 4.7 s.
+  - Run ids `run-1798253673896-8q2913`, `run-1798253895249-ql8dl2`,
+    `run-1798253838276-4smnn6`, `run-1798254058966-lbeaqa`.
+- Release: `v0.4.20` at `5959a4c` pushed. Release run
+  [51889066214](https://github.com/alphastorm/omp-oracle/actions/runs/51889066214): `verify`
+  03:15:35–03:17:05Z, `publish` 03:17:12–03:17:20Z.
+  - `verify` pack: shasum `ee0541a8ad4e6ce7492e5c995b584a5eef4a7e83`, integrity
+    `sha512-zHyVaOHMbYsHo…zA7KK7JKR1N4Q==`, 96 files.
+  - `publish` logged `Signed provenance statement`, transparency log index **4590995690**, and
+    `+ omp-oracle@0.4.20`.
+  - The [GitHub release](https://github.com/alphastorm/omp-oracle/releases/tag/v0.4.20) uses
+    the CHANGELOG section.
+- Registry, visible about two minutes after the publish:
+  - `dist.shasum` equals the `verify` pack shasum; `dist.fileCount` 96; `dist-tags.latest`
+    `0.4.20`.
+  - The SLSA provenance names commit `5959a4ca0e19dc57cbcff17e6c89bc6b1d812cf7`,
+    `refs/tags/v0.4.20`, `.github/workflows/release.yml`, run attempt 1.
+  - Consumer check: `npm audit signatures` reported 2 packages with verified attestations. The
+    install resolves `@steipete/sweet-cookie` 0.6.0.
+- Installs: the MacBook with `omp plugin install omp-oracle@0.4.20`, the second workstation with
+  `git pull --ff-only` and `bun install --frozen-lockfile`, both on Oh My Pi 19.8.14 with
+  `agent-browser` 0.45.0. On the second workstation a model-free preflight from the installed
+  entry point reported ready; no browser launched.
+- Sessions started before the install: 3 on the MacBook (including the release session) and 1 on
+  the second workstation. They keep the old extension code but start the new worker, because the
+  files were replaced in place. A stand-in run of that mix (0.4.19 session, 0.4.20 files) had the
+  new worker claim the job, and the old session received its outcome.
+- Post-install jobs through the installed entry point, pro_standard:
+  - `6bfad6aa` stopped at the login check: ChatGPT no longer accepted the managed profile's
+    login. That login had last been used on 2026-12-10, so each throwaway copy had to renew it
+    from the same stored state; copies worked for about an hour after the first one and no longer
+    after an hour and a half. The repeated renewal is the likely cause, not an established one. The
+    operator signed in again on the tab that `/oracle-auth` opened, and a second run confirmed it.
+  - `2dc6695b`, 85.1 s, reached Pro from Instant and acknowledged the notice. It completed without
+    a saved answer (`complete_with_artifact_errors`): ChatGPT's progress messages counted as
+    replies. `action: "recollect"` saved the correct answer. 0.4.19 has the same defect on this
+    page; [#90](https://github.com/alphastorm/omp-oracle/pull/90) fixes it for the next release.
+  - The driving agent's feedback: preflight reports readiness and capacity plainly, and the
+    submission's "do not poll" guidance leaves no doubt about the next step.
+- Not exercised: no live Grok job, cookie import by `/oracle-auth`, relay transport, or native
+  Windows run.
+
 #### 0.4.19 (2026-12-10, `ef54f77`)
 
 Times below are UTC, on 2026-12-11.
