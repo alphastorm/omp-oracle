@@ -79,6 +79,9 @@ export function captureScopedResponse({ responseIndex = 0, messageId, report = f
   const root = report ? doc.querySelector('[data-report-id], [data-testid="research-report"], main, article') || doc.body
     : messageId ? matches[0] : anchorFileName ? anchoredRoot() : responseRoots[responseIndex];
   if (!root) throw new Error("Bound response root is absent; whole-conversation capture is forbidden.");
+  // After a load, the chat stays hidden for a second or two while it fills in. Until then a reply can show its files but lack
+  // its text, which would be saved as the whole answer (observed 2026-12-25).
+  if (!report && globalThis.getComputedStyle?.(root).visibility === 'hidden') throw new Error('The reply is not rendered yet.');
   // A positional root that spans several message identities is not one turn: refuse it rather
   // than bind a content hash to an unknown mixture. A root with no identity at all (UI drift)
   // still binds positionally by content hash, which recollection then refuses unless it matches.
@@ -308,7 +311,8 @@ export function observeConversationTurns({ conversationId, stopSelector, archive
   const observed = location.pathname.match(/\/(?:c|chat)\/([A-Za-z0-9-]+)$/i)?.[1];
   if (conversationId !== undefined && observed !== conversationId) return { href, conversationId: observed, onConversation: false, messages: [] };
   const renderText = (node) => {
-    if (!node) return '';
+    // A reply that is still hidden can lack its text; see captureScopedResponse.
+    if (!node || globalThis.getComputedStyle?.(node).visibility === 'hidden') return '';
     const clone = node.cloneNode(true);
     const host = document.createElement('div');
     host.style.position = 'fixed';

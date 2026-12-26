@@ -413,6 +413,8 @@ Collection binds to the single assistant turn produced for the job: `conversatio
 
 Progress messages are not replies. ChatGPT posts them while a model works, and they stay in the page as `ChatGPT said:` blocks of their own, folded away under `Worked for ...`. `isProgressMessage` recognizes one by its exchange, which has an answer marked `data-response-body`, while the block itself has neither that mark nor a message id. The live observation and the capture both leave them out.
 
+A hidden reply is not there yet. After a load, ChatGPT keeps the chat at `visibility: hidden` while it fills in, and in that time a reply can show its files but lack its text. The observation reads no text from such a reply, and the capture refuses it and is retried.
+
 Every capture evaluation checks `location.pathname` against `conversationId` in the same browser call as the DOM read; if the tab moved to another conversation, `acquireBoundTurn` reopens `job.chatUrl` and retries up to `20` times.
 
 Message identity takes precedence over a stale positional index, a positional root spanning multiple message ids is refused on first capture, and missing or ambiguous identity fails closed: on ChatGPT, streamed intermediate text is never written as a fallback `response.md`, `collectionStatus` becomes `failed`, and `recollectionNeeded: true` directs callers to recollect rather than resubmit (Grok has no bound DOM capture and retains its streamed `text_fallback` response).

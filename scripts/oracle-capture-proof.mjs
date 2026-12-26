@@ -598,6 +598,15 @@ ${exchange('o1', 'Review this <span>context-nav.tar.zst</span>', 'own-1', text, 
         assert.equal('anchorFileName' in result.collectionBinding, false);
       }
     }
+    // Observed on 2026-12-25: after a load the chat stays hidden while it fills in, and a reply has its file before its text.
+    await evaluate(`document.body.innerHTML = ${JSON.stringify(windowedPage.replace('<p>WINDOWED REPLY</p>', '<span>report.csv</span>'))}; document.body.style.visibility = 'hidden';`);
+    const readReply = () => evaluate(captureExpression({ conversationId: 'windowed', responseIndex: 0, anchorFileName: 'context-windowed.tar.zst' }));
+    const readTexts = async () => (await evaluate(observeConversationExpression({ conversationId: 'windowed' }))).messages.map((message) => message.text).filter(Boolean);
+    await assert.rejects(readReply(), /not rendered yet/, 'A reply that is still filling in is not captured');
+    assert.deepEqual(await readTexts(), [], 'A reply that is still filling in has no text');
+    await evaluate(`document.querySelector('[data-response-body] span').insertAdjacentHTML('beforebegin', '<p>WHOLE ANSWER</p>'); document.body.style.visibility = '';`);
+    assert.match((await readReply()).rawText, /WHOLE ANSWER\s+report\.csv/);
+    assert.match((await readTexts())[0], /WHOLE ANSWER\s+report\.csv/);
     console.log('Windowed follow-up regression:', JSON.stringify(windowedResults));
     assert.deepEqual(windowedResults, ['collect', 'recollect'].map(mode => ({ mode, saved: true, status: 'complete' })));
     // A shifted ordinal needs one exact identity, and the anchor must delimit just one reply.
