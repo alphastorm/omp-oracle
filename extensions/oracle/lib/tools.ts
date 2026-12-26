@@ -69,6 +69,7 @@ import {
   getProjectId,
   getSessionId,
   hasPersistedSessionFile,
+  ORACLE_SESSION_OUTDATED_MESSAGE,
   parseConversationId,
   requirePersistedSessionFile,
   tryAcquireConversationLease,
@@ -570,6 +571,14 @@ function buildOracleToolErrorDetails(toolName: OracleToolErrorSource, error: unk
       message,
       rejectedValue: message.replace(/^Configured oracle browser executable does not exist: /, "").replace(/\. Fix browser\.executablePath or install Chrome there\.$/, ""),
       suggestedNextStep: "Fix browser.executablePath or install Chrome at that path, then retry.",
+    };
+  }
+
+  if (message === ORACLE_SESSION_OUTDATED_MESSAGE) {
+    return {
+      code: "session_outdated",
+      message,
+      suggestedNextStep: "Ask the user to restart this session. Retrying in it cannot succeed.",
     };
   }
 

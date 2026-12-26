@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
 import { existsSync, type PathLike } from "node:fs";
-import fs, { chmod, mkdtemp, mkdir, readFile, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import fs, { chmod, cp, mkdtemp, mkdir, readFile, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { Check } from "typebox/value";
 
@@ -98,6 +98,28 @@ test("preflight rejects unsupported or unknown driver versions and caches each b
     await assertOracleSubmitPrerequisites(config, "grok");
     assert.deepEqual(await driverCommands(), [["--version"]]);
   }
+});
+
+test("a session whose files an update removed asks for a restart and leaves queued jobs alone", { skip: process.platform === "win32" }, async () => {
+  const installed = join(root, "installed");
+  await cp(join(repoRoot, "extensions"), join(installed, "extensions"), { recursive: true });
+  await symlink(join(repoRoot, "node_modules"), join(installed, "node_modules"));
+  await writeFile(join(installed, "package.json"), JSON.stringify({ name: "omp-oracle", version: "0.0.0", type: "module" }));
+  const session = await import(pathToFileURL(join(installed, "extensions/oracle/lib/runtime.ts")).href);
+  await writeDriver("agent-browser 0.45.0");
+  await session.assertOracleSubmitPrerequisites(config, "grok");
+
+  const workerPath = join(installed, "extensions/oracle/worker/run-job.mjs");
+  await rm(workerPath);
+  await assert.rejects(() => session.assertOracleSubmitPrerequisites(config, "grok"), /Restart the session/);
+
+  const { promoteQueuedJobs } = await import("../extensions/oracle/lib/queue.js");
+  const { getJobDir, readJob } = await import("../extensions/oracle/lib/jobs.js");
+  const { createJobForTest } = await import("./oracle-sanity-support.js");
+  const queuedId = await createJobForTest(config, root, join(root, "outdated-session.jsonl"), { initialState: "queued" });
+  assert.deepEqual(await promoteQueuedJobs({ workerPath, source: "outdated-session" }), { promotedJobIds: [] });
+  assert.equal(readJob(queuedId)?.status, "queued");
+  await rm(getJobDir(queuedId), { recursive: true, force: true });
 });
 
 test("the shared version gate accepts supported releases and rejects old or unreadable versions", { skip: process.platform === "win32" }, async () => {

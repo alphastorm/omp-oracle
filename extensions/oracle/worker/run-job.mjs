@@ -474,6 +474,8 @@ async function failQueuedPromotion(targetJobId, message, at = new Date().toISOSt
 }
 
 async function promoteQueuedJobsAfterCleanup() {
+  // An update can delete this script while it runs. The queued jobs then wait for a session that has the new one.
+  if (!existsSync(WORKER_SCRIPT_PATH)) return;
   await withLock(ORACLE_STATE_DIR, "admission", "global", { processPid: process.pid, source: "worker_cleanup_promoter", jobId }, async () => {
     await runQueuedJobPromotionPass({
       listQueuedJobs,
