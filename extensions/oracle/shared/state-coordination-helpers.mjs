@@ -415,3 +415,17 @@ export async function releaseStateLease(stateDir, kind, key) {
   if (!key) return;
   await rm(leasePath(stateDir, kind, key), { recursive: true, force: true }).catch(() => undefined);
 }
+
+/**
+ * Releases a lease that several jobs can take in turn, such as a conversation's, only while `jobId` is the one holding it.
+ * @param {string} stateDir
+ * @param {string} kind
+ * @param {string | undefined} key
+ * @param {string} jobId
+ * @returns {Promise<void>}
+ */
+export async function releaseJobStateLease(stateDir, kind, key, jobId) {
+  if (!key) return;
+  const lease = /** @type {{ jobId?: string } | undefined} */ (await readStateLeaseMetadata(stateDir, kind, key));
+  if (lease?.jobId === jobId) await releaseStateLease(stateDir, kind, key);
+}

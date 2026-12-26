@@ -313,8 +313,8 @@ Use `/oracle-followup` to continue a completed job's conversation, `/oracle-canc
 ```
 
 - **Follow-ups and existing threads:** `/oracle-followup <job-id> <request>` (or `followUpJobId` on `oracle_submit`) continues a `complete` ChatGPT or Grok job (mode `heavy` on Grok) from the current project in the same provider thread. Naming an existing ChatGPT conversation id (`6a28ab5c-e4d4-83e8-b8be-dd39f38a26d6`) or `https://chatgpt.com/c/...` URL in `/oracle <request>` instructs the agent to pass `chatGptConversationId` to `oracle_submit`.
-- **Cancellation:** `/oracle-cancel <job-id>` (or `oracle_cancel({ jobId })`) stops a `queued`, `preparing`, `submitted`, or `waiting` job in the current project and promotes queued jobs once cleanup completes.
-- **Manual cleanup and grace window:** `/oracle-clean <job-id|all>` runs runtime teardown and deletes `complete`, `failed`, and `cancelled` job directories in the current project. It refuses non-terminal jobs, jobs with a live worker PID, jobs with an active 60-second notification claim, and jobs within the `2`-minute (`120000` ms) post-send retention grace window after a wake-up attempt (printing `Retry after <timestamp>`).
+- **Cancellation:** `/oracle-cancel <job-id>` (or `oracle_cancel({ jobId })`) stops a `queued`, `preparing`, `submitted`, or `waiting` job in the current project and promotes queued jobs once cleanup completes. If this session cannot check the job's worker, see [A job stays active but nothing is running](#a-job-stays-active-but-nothing-is-running).
+- **Manual cleanup and grace window:** `/oracle-clean <job-id|all>` runs runtime teardown and deletes `complete`, `failed`, and `cancelled` job directories in the current project. It refuses non-terminal jobs, jobs whose worker is still running, jobs with an active 60-second notification claim, and jobs within the `2`-minute (`120000` ms) post-send retention grace window after a wake-up attempt (printing `Retry after <timestamp>`).
 - **Cleanup retries:** While a host session is open (or when a command or submission runs), background cleanup makes at most five teardown attempts in total—the initial teardown plus four retries spaced `15 s`, `1 min`, `5 min`, and `15 min` apart, recording up to `8` warnings of `500` characters in `cleanupWarnings` in `job.json`—after which `/oracle-clean` retries on request.
 - **Age retention:** Terminal job directories are pruned automatically by age after `cleanup.completeJobRetentionMs` (`1209600000` ms, `14 days`, for `complete` and `cancelled` jobs) and `cleanup.failedJobRetentionMs` (`2592000000` ms, `30 days`, for `failed` jobs).
 
@@ -456,6 +456,7 @@ Match what you see to the first action and recovery section below, or look up a 
 | `Oracle requires a persisted pi session` | Restart `omp` or `pi` without `--no-session` | [Persisted session required](#you-see-oracle-requires-a-persisted-pi-session) |
 | Job finished on disk but no wake-up arrived | Run `/oracle-status` and `/oracle-read <job-id>` | [No wake-up arrived](#a-job-finished-but-no-wake-up-arrived) |
 | `/oracle-clean` refuses a completed job | Wait until `Retry after ...`, then rerun `/oracle-clean` | [`/oracle-clean` grace](#oracle-clean-refuses-a-terminal-job-right-after-completion) |
+| `Oracle is busy`, but the job it names is not running | Run `/oracle-cancel <job-id>` | [Job stays active](#a-job-stays-active-but-nothing-is-running) |
 | `agent-browser`, `tar`, `zstd`, or `cp` is missing or too old | Install or upgrade the binary (`agent-browser >= 0.45.0`) | [Missing or old dependency](#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing) |
 | `/oracle-auth` reads the wrong browser profile | Set `auth.chromeProfile` or `auth.chromeCookiePath` in agent `oracle.json` | [Wrong browser profile](#auto-detection-picked-the-wrong-browser-profile) |
 | Deep Research fails with `deep_research_*` | Check `errorCode`, `chatUrl`, and `prompt-send-state` before retrying | [Deep Research failed](#a-deep-research-job-failed) |
@@ -529,6 +530,14 @@ Wake-ups are best-effort messages sent at most three times (`0 s`, `15 s`, and `
 
 1. Note the `Retry after <timestamp>` time printed by `/oracle-clean`.
 2. Wait until that timestamp passes, then rerun `/oracle-clean <job-id|all>`.
+
+### A job stays active but nothing is running
+
+Oracle ends a job by itself once it can see that the job's worker has exited. It leaves the job alone when it cannot check or stop the worker: a sandbox denies `ps` or signals, or on Linux the worker ran in another container or before a reboot.
+
+1. Run `/oracle-cancel <job-id>`. A worker that is still running stops itself at its next heartbeat, unless `0.4.19` or an earlier release started it.
+2. If the job is still active, wait until 3 minutes after its last `heartbeatAt` and cancel it again. That releases the job and cleans up its runtime.
+3. If `/oracle-clean` says that a finished job's worker `cannot be checked`, rerun it after the same 3 minutes.
 
 ### A local dependency like `agent-browser`, `tar`, or `zstd` is missing
 

@@ -6,7 +6,7 @@
 import { randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { resolveNodeExecutable } from "../shared/process-helpers.mjs";
+import { resolveNodeExecutable, spawnDetachedNodeProcess } from "../shared/process-helpers.mjs";
 import { sharedBrowserCleanupFields, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import { readFile, rename, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -39,7 +39,6 @@ import {
   getJobDir,
   getSessionFile,
   getWakeupSessionKey,
-  hasDurableWorkerHandoff,
   hasRetainedPreSubmitArchive,
   isOpenOracleJob,
   isTerminalOracleJob,
@@ -53,8 +52,6 @@ import {
   reconcileStaleOracleJobs,
   resolveArchiveInputs,
   shouldAdvanceQueueAfterCancellation,
-  spawnWorker,
-  terminateWorkerPid,
   updateJob,
   type OracleJob,
 } from "./jobs.js";
@@ -375,7 +372,7 @@ async function settleFailedSubmission(job: OracleJob, error: unknown): Promise<O
   const aborted = error instanceof OracleSubmitAbortedError;
   const latest = await updateJob(job.id, (current) => isTerminalOracleJob(current) ? current : transitionOracleJobPhase(current, aborted ? "cancelled" : "failed", {
     source: "oracle:submit",
-    message: aborted ? message : `Submission failed before durable worker handoff: ${message}`,
+    message: aborted ? message : `Submission failed before its worker started: ${message}`,
     patch: {
       error: message,
       ...(aborted ? { errorCode: error.code } : {}),
@@ -858,7 +855,6 @@ function buildOracleSubmitResult(job: OracleJob, archive: ArchiveCreationResult 
       preset: job.selection.preset,
       mode: job.selection.mode,
       queue: toJsonObject(details.job.queue),
-      workerPid: job.workerPid,
       archivePath: job.archivePath,
       archiveBytes: archive?.archiveBytes,
       archiveFileCount: archive?.includedEntries.length,
@@ -1156,11 +1152,10 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         let job: OracleJob | undefined;
         let archive: ArchiveCreationResult | undefined;
         let queued = false;
-        let queuedSubmissionDurable = false;
         let runtimeLeaseAcquired = false;
         let conversationLeaseAcquired = false;
-        let workerSpawned = false;
-        let spawnedWorker: Awaited<ReturnType<typeof spawnWorker>> | undefined;
+        /** Set once the job no longer depends on this call: it is queued, or its worker has started. */
+        let handedOver = false;
 
         try {
           stage = "archiving";
@@ -1244,14 +1239,13 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
             try {
               throwIfSubmitAborted(signal, stage, job.id);
               await rename(tempArchivePath, job.archivePath);
+              job = await updateJob(job.id, (current) => ({
+                ...current,
+                archiveSha256: currentArchive.sha256,
+              }));
               throwIfSubmitAborted(signal, stage, job.id);
               if (queued) {
-                job = await updateJob(job.id, (current) => ({
-                  ...current,
-                  archiveSha256: currentArchive.sha256,
-                }));
-                throwIfSubmitAborted(signal, stage, job.id);
-                queuedSubmissionDurable = true;
+                handedOver = true;
                 return;
               }
             } catch (error) {
@@ -1260,16 +1254,8 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               job = await settleFailedSubmission(created, effective);
               throw effective;
             }
-            spawnedWorker = await spawnWorker(workerPath, job.id);
-            workerSpawned = true;
-            const worker = spawnedWorker;
-            job = await updateJob(job.id, (current) => ({
-              ...current,
-              archiveSha256: currentArchive.sha256,
-              workerPid: worker.pid,
-              workerNonce: worker.nonce,
-              workerStartedAt: worker.startedAt,
-            }));
+            await spawnDetachedNodeProcess(workerPath, [job.id]);
+            handedOver = true;
           }, { signal });
           if (!job || !archive) throw new Error(`Oracle submission ${jobId} did not persist job metadata durably`);
           if (ctx.hasUI) refreshOracleStatus(ctx);
@@ -1279,24 +1265,19 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
           // or queued commit must not recategorize the outcome.
           const effective = job ? error : classifySubmitFailure(error, signal, stage);
           let latest = job ? readJob(job.id) : undefined;
-          if (latest?.status === "queued" && queuedSubmissionDurable) {
+          if (handedOver && job) {
+            // By now a worker may run the job, whoever started it, so nothing here may fail it or clean up after it.
+            latest ??= job;
             if (ctx.hasUI) refreshOracleStatus(ctx);
-            return buildOracleSubmitResult(latest, archive, true);
-          }
-          if (workerSpawned && latest && hasDurableWorkerHandoff(latest)) {
-            if (ctx.hasUI) refreshOracleStatus(ctx);
-            return buildOracleSubmitResult(latest, archive, false);
-          }
-          if (spawnedWorker) {
-            await terminateWorkerPid(spawnedWorker.pid, spawnedWorker.startedAt).catch(() => undefined);
+            return buildOracleSubmitResult(latest, archive, latest.status === "queued");
           }
           if (job && (!latest || !isTerminalOracleJob(latest))) {
             latest = await settleFailedSubmission(latest ?? job, effective);
           }
           const cleanupReport = await cleanupRuntimeArtifacts({
+            jobId,
             runtimeId: runtimeLeaseAcquired ? runtime.runtimeId : undefined,
             runtimeProfileDir: runtimeLeaseAcquired ? runtime.runtimeProfileDir : undefined,
-            runtimeSessionName: workerSpawned ? runtime.runtimeSessionName : undefined,
             conversationId: conversationLeaseAcquired ? target.conversationId : undefined,
             ...sharedBrowserCleanupFields(latest ?? job, config),
           }).catch(() => ({ attempted: [], warnings: [] }));

@@ -12,13 +12,13 @@ import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { assertNotKnownBrowserUserDataPath, sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
 import { jobBlocksAdmission } from "../shared/job-coordination-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
-import { closeAgentBrowserSession, isTrackedProcessAlive, resolveAgentBrowserBinary } from "../shared/process-helpers.mjs";
+import { closeAgentBrowserSession, resolveAgentBrowserBinary, type OracleWorkerPidView } from "../shared/process-helpers.mjs";
 import { assertRelayReady, closeRelayTab } from "../shared/relay-browser-helpers.mjs";
 import { assertManagedBrowserAvailable, usesSharedBrowser } from "../shared/managed-browser-helpers.mjs";
 import type { OracleConfig, OracleProvider } from "./config.js";
 import { getOracleJobsDir, getOracleStateDir } from "../shared/state-path-helpers.mjs";
 import { resolveOracleProviderArchivePlan } from "./provider-capabilities.js";
-import { createLease, listLeaseMetadata, readLeaseMetadata, releaseLease } from "./locks.js";
+import { createLease, listLeaseMetadata, readLeaseMetadata, releaseJobLease, releaseLease } from "./locks.js";
 
 const SEED_GENERATION_FILE = ".oracle-seed-generation";
 const AGENT_BROWSER_BIN = resolveAgentBrowserBinary();
@@ -405,13 +405,16 @@ function activeJobExists(jobId: string): boolean {
       cleanupPending?: unknown;
       workerPid?: unknown;
       workerStartedAt?: unknown;
+      workerPidView?: OracleWorkerPidView;
     };
     return jobBlocksAdmission({
+      id: jobId,
       status: typeof job.status === "string" ? job.status : undefined,
       cleanupPending: job.cleanupPending === true,
       workerPid: typeof job.workerPid === "number" ? job.workerPid : undefined,
       workerStartedAt: typeof job.workerStartedAt === "string" ? job.workerStartedAt : undefined,
-    }, isTrackedProcessAlive);
+      workerPidView: job.workerPidView,
+    });
   } catch {
     return false;
   }
@@ -495,11 +498,6 @@ export async function acquireConversationLease(metadata: OracleConversationLease
   );
 }
 
-export async function releaseConversationLease(conversationId: string | undefined): Promise<void> {
-  if (!conversationId) return;
-  await releaseLease("conversation", conversationId);
-}
-
 const AGENT_BROWSER_CLOSE_TIMEOUT_MS = 10_000;
 
 export interface OracleCleanupReport {
@@ -518,6 +516,8 @@ async function closeRuntimeBrowserSession(runtimeSessionName: string): Promise<s
 }
 
 export async function cleanupRuntimeArtifacts(runtime: {
+  /** Whose artifacts these are: a conversation that another job holds by now is left alone. */
+  jobId: string;
   runtimeId?: string;
   runtimeProfileDir?: string;
   runtimeSessionName?: string;
@@ -553,7 +553,7 @@ export async function cleanupRuntimeArtifacts(runtime: {
   if (runtime.conversationId) {
     report.attempted.push("conversationLease");
   }
-  await releaseConversationLease(runtime.conversationId).catch((error: Error) => {
+  await releaseJobLease("conversation", runtime.conversationId, runtime.jobId).catch((error: Error) => {
     report.warnings.push(`Failed to release conversation lease ${runtime.conversationId}: ${error.message}`);
   });
   if (runtime.runtimeId) {

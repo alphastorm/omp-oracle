@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-test("idle polls release dead sessions' targets and read no process table until another session's finished job needs one", { skip: process.platform === "win32", timeout: 15_000 }, async (t) => {
+test("polls judge other sessions' wake-up targets without reading the process table", { skip: process.platform === "win32", timeout: 15_000 }, async (t) => {
   const root = await mkdtemp(join(tmpdir(), "oracle-poller-idle-"));
   await mkdir(join(root, "jobs"), { mode: 0o700 });
   Object.assign(process.env, { PI_ORACLE_JOBS_DIR: join(root, "jobs"), PI_ORACLE_STATE_DIR: join(root, "state"),
@@ -42,30 +42,27 @@ test("idle polls release dead sessions' targets and read no process table until 
   const ctx = createPollerCtx(session, root);
   const pi = createPiHarness();
 
-  // Another live session of this project holds a wake-up target; the first scan learns this host's own identity.
+  // Another live session of this project holds a wake-up target.
   const projectId = getProjectId(root);
-  const otherStartedAt = childProcess.execFileSync("ps", ["-o", "lstart=", "-p", String(other.pid)], { encoding: "utf8" }).trim();
   await writeLeaseMetadata("wakeup-target", "other-live-session", { leaseKey: "other-live-session", projectId, sessionId: otherSessionFile,
-    processPid: other.pid, processStartedAt: otherStartedAt, updatedAt: new Date().toISOString() });
-  await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
-  // A session that died without releasing its target, recorded without a start time, is released by the next idle poll.
+    processPid: other.pid, updatedAt: new Date().toISOString() });
+  // One session died without releasing its target. Two more hold the same missing PID in another PID view, where it may be alive:
+  // one refreshes its lease, the other stopped long ago.
   const gone = spawn(process.execPath, ["-e", ""], { stdio: "ignore" });
   await once(gone, "exit");
-  await writeLeaseMetadata("wakeup-target", "dead-session", { leaseKey: "dead-session", projectId, sessionId: join(root, "dead.jsonl"),
-    processPid: gone.pid, updatedAt: new Date().toISOString() });
-  const now = Date.now;
-  t.mock.method(Date, "now", () => now() + 2_050);
-  tableReads.length = 0;
+  for (const [leaseKey, pidView, minutesOld] of [["dead-session", undefined, 0], ["elsewhere-live-session", "linux:another-boot:pid:[4026532201]", 0], ["elsewhere-stale-session", "linux:another-boot:pid:[4026532201]", 3]] as const) {
+    await writeLeaseMetadata("wakeup-target", leaseKey, { leaseKey, projectId, sessionId: join(root, `${leaseKey}.jsonl`),
+      processPid: gone.pid, pidView, updatedAt: new Date(Date.now() - minutesOld * 60_000).toISOString() });
+  }
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
-  assert.deepEqual([...tableReads], [], "a poll with nothing to deliver must not read other sessions' process identities");
   assert.deepEqual(listLeaseMetadata<{ leaseKey: string }>("wakeup-target").map((lease) => lease.leaseKey).filter((key) => key.endsWith("-session")).sort(),
-    ["other-live-session"], "the idle poll keeps the live session's target and releases the dead one");
+    ["elsewhere-live-session", "other-live-session"], "a poll keeps live sessions' targets and releases dead or silent ones");
 
-  // A finished job of that live session needs its target: the poll reads it and leaves the job to its own session.
+  // A finished job of the other live session is left to that session.
   const id = await createTerminalJob(DEFAULT_CONFIG, root, otherSessionFile);
   assert.equal(jobs.readJob(id)?.projectId, projectId);
   await poller.scanOracleJobsOnce(pi, ctx, "unused-worker.mjs");
-  assert.ok(tableReads.some((ids) => ids.split(",").includes(String(other.pid))), "the delivery decision must check the other session's identity");
+  assert.deepEqual(tableReads, [], "other sessions' leases need no process-table read");
   assert.equal(pi.sentMessages.length, 0);
   assert.equal(jobs.readJob(id)?.notifiedAt, undefined);
 

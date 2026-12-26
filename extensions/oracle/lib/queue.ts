@@ -8,17 +8,16 @@ import {
   buildConversationLeaseMetadata,
   buildRuntimeLeaseMetadata,
   compareQueuedOracleJobs,
-  hasDurableWorkerHandoff,
   isQueuedOracleJob,
   runQueuedJobPromotionPass,
 } from "../shared/job-coordination-helpers.mjs";
 import { transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
 import { loadOracleConfig } from "./config.js";
 import { withLock } from "./locks.js";
-import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, shouldRemoveJobArchive, spawnWorker, terminateWorkerPid, updateJob, type OracleJob } from "./jobs.js";
+import { appendCleanupWarnings, isTerminalOracleJob, listOracleJobDirs, readJob, shouldRemoveJobArchive, updateJob, type OracleJob } from "./jobs.js";
 import { cleanupRuntimeArtifacts, releaseRuntimeLease, tryAcquireConversationLease, tryAcquireRuntimeLease } from "./runtime.js";
 import { sharedBrowserCleanupFields } from "../shared/managed-browser-helpers.mjs";
-import { primeProcessStartedAt } from "../shared/process-helpers.mjs";
+import { primeProcessCommands, spawnDetachedNodeProcess } from "../shared/process-helpers.mjs";
 
 export interface OracleQueuePosition {
   position: number;
@@ -29,7 +28,8 @@ export interface PromoteQueuedJobsOptions {
   workerPath: string;
   source: string;
   lockTimeoutMs?: number;
-  spawnWorkerFn?: typeof spawnWorker;
+  /** Starts a job's worker; by default a detached Node process. */
+  spawnWorkerFn?: (workerPath: string, jobId: string) => Promise<void>;
 }
 
 function isQueuedJob(job: OracleJob | undefined): job is OracleJob {
@@ -71,9 +71,7 @@ async function failQueuedPromotion(job: OracleJob, message: string, at: string):
 }
 
 export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueuedJobsOptions): Promise<{ promotedJobIds: string[] }> {
-  const spawnWorkerFn = options.spawnWorkerFn ?? spawnWorker;
-
-  return runQueuedJobPromotionPass<OracleJob, Awaited<ReturnType<typeof spawnWorkerFn>>>({
+  return runQueuedJobPromotionPass<OracleJob>({
     listQueuedJobs,
     refreshJob: (jobId) => readJob(jobId),
     readLatestJob: (jobId) => readJob(jobId),
@@ -111,26 +109,17 @@ export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueue
         });
       });
     },
-    spawnWorker: async (job) => spawnWorkerFn(options.workerPath, job.id),
-    persistWorker: async (job, worker) => {
-      await updateJob(job.id, (latest) => ({
-        ...latest,
-        workerPid: worker.pid,
-        workerNonce: worker.nonce,
-        workerStartedAt: worker.startedAt,
-      }));
+    spawnWorker: async (job) => {
+      if (options.spawnWorkerFn) await options.spawnWorkerFn(options.workerPath, job.id);
+      else await spawnDetachedNodeProcess(options.workerPath, [job.id]);
     },
-    hasDurableWorkerHandoff,
     isTerminalJob: isTerminalOracleJob,
     failQueuedPromotion,
-    terminateSpawnedWorker: async (worker) => {
-      await terminateWorkerPid(worker.pid, worker.startedAt);
-    },
-    cleanupAfterFailure: async ({ job, at, spawnedWorker, runtimeLeaseAcquired, conversationLeaseAcquired }) => {
+    cleanupAfterFailure: async ({ job, at, runtimeLeaseAcquired, conversationLeaseAcquired }) => {
       const cleanupReport = await cleanupRuntimeArtifacts({
+        jobId: job.id,
         runtimeId: runtimeLeaseAcquired ? job.runtimeId : undefined,
         runtimeProfileDir: runtimeLeaseAcquired ? job.runtimeProfileDir : undefined,
-        runtimeSessionName: spawnedWorker ? job.runtimeSessionName : undefined,
         conversationId: conversationLeaseAcquired ? job.conversationId : undefined,
         ...sharedBrowserCleanupFields(job),
       }).catch(() => ({ attempted: [], warnings: [] }));
@@ -147,7 +136,7 @@ export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueue
 }
 
 export async function promoteQueuedJobs(options: PromoteQueuedJobsOptions): Promise<{ promotedJobIds: string[] }> {
-  await primeProcessStartedAt(listOracleJobDirs().map((dir) => readJob(dir)?.workerPid));
+  await primeProcessCommands(listOracleJobDirs().map((dir) => readJob(dir)?.workerPid));
   return withLock("admission", "global", { processPid: process.pid, source: options.source }, async () => {
     return promoteQueuedJobsWithinAdmissionLock(options);
   }, { timeoutMs: options.lockTimeoutMs });

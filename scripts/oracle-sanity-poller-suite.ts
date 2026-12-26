@@ -46,12 +46,10 @@ import {
     hashedOracleStatePath,
     isPidAlive,
     pathExists,
-    readProcessStartedAt,
     resetOracleStateDir,
     sleep,
     waitForCondition,
-    waitForPidExit,
-    waitForProcessStartedAtValue
+    waitForPidExit
 } from "./oracle-sanity-support.ts";
 
 export async function testBusySessionDefersWakeup(config: OracleConfig): Promise<void> {
@@ -214,7 +212,7 @@ async function testPollerNotification(config: OracleConfig): Promise<void> {
   await promoteQueuedJobsWithinAdmissionLock({
     workerPath: "/tmp/fake-oracle-worker.mjs",
     source: "oracle-sanity-poller-promote",
-    spawnWorkerFn: async () => ({ pid: 4545, nonce: "poller", startedAt: "poller" }),
+    spawnWorkerFn: async () => undefined,
   });
   await releaseRuntimeLease(readJob(jobId)?.runtimeId);
   await completeJob(jobId);
@@ -695,14 +693,12 @@ async function testWakeupDeliveryMatrix(config: OracleConfig): Promise<void> {
       if (row.liveTarget) {
         const job = readJob(jobId);
         assert(job, `${row.name}: terminal job should exist`);
-        const processStartedAt = readProcessStartedAt(process.pid);
-        liveTargetLeaseKey = `${job.projectId}::${job.sessionId}::${process.pid}::${processStartedAt || "unknown"}`;
+        liveTargetLeaseKey = `${job.projectId}::${job.sessionId}::${process.pid}`;
         await writeLeaseMetadata("wakeup-target", liveTargetLeaseKey, {
           leaseKey: liveTargetLeaseKey,
           projectId: job.projectId,
           sessionId: job.sessionId,
           processPid: process.pid,
-          processStartedAt,
           updatedAt: new Date().toISOString(),
         });
       }
@@ -770,8 +766,9 @@ async function testPollerDoesNotStealNotificationFromLiveSessionTarget(config: O
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "live-target holder should expose a pid");
-  const holderStartedAt = readProcessStartedAt(holderPid);
-  const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
+  // The lease a session of 0.4.19 or earlier writes, whose start time reads differently in this session's time zone and locale.
+  const holderStartedAt = "Sa. 26 Dez. 00:33:09 2026";
+  const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt}`;
   await writeLeaseMetadata("wakeup-target", wakeupTargetLeaseKey, {
     leaseKey: wakeupTargetLeaseKey,
     projectId: job.projectId,
@@ -899,7 +896,6 @@ async function testFreshWakeupTargetLeasePublishIsAtomic(): Promise<void> {
     projectId: process.cwd(),
     sessionId: "/tmp/oracle-sanity-fresh-wakeup-target.jsonl",
     processPid: process.pid,
-    processStartedAt: readProcessStartedAt(process.pid),
     updatedAt: new Date().toISOString(),
     padding: "x".repeat(512 * 1024),
   }).finally(() => {
@@ -947,15 +943,13 @@ async function testWakeupTargetLeaseRenewalStaysVisibleToAdopters(config: Oracle
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "live-renew holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
-  const wakeupTargetLeaseKey = `${getPollerSessionKey(submitterSessionFile, process.cwd())}::${holderPid}::${holderStartedAt || "unknown"}`;
+  const wakeupTargetLeaseKey = `${getPollerSessionKey(submitterSessionFile, process.cwd())}::${holderPid}`;
   const padding = "x".repeat(256 * 1024);
   await writeLeaseMetadata("wakeup-target", wakeupTargetLeaseKey, {
     leaseKey: wakeupTargetLeaseKey,
     projectId: job.projectId,
     sessionId: job.sessionId,
     processPid: holderPid,
-    processStartedAt: holderStartedAt,
     updatedAt: new Date().toISOString(),
     padding,
   });
@@ -967,7 +961,6 @@ async function testWakeupTargetLeaseRenewalStaysVisibleToAdopters(config: Oracle
         projectId: job.projectId,
         sessionId: job.sessionId,
         processPid: holderPid,
-        processStartedAt: holderStartedAt,
         updatedAt: new Date().toISOString(),
         padding,
       });
@@ -1037,8 +1030,7 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveAfterClaim
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "transition holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
-  const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
+  const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}`;
   let activatedOrigin = false;
 
   try {
@@ -1052,7 +1044,6 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveAfterClaim
             projectId: job.projectId,
             sessionId: job.sessionId,
             processPid: holderPid,
-            processStartedAt: holderStartedAt,
             updatedAt: new Date().toISOString(),
           });
         },
@@ -1116,8 +1107,7 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveBeforePers
   holder.unref();
   const holderPid = holder.pid;
   assert(holderPid !== undefined, "late transition holder should expose a pid");
-  const holderStartedAt = await waitForProcessStartedAtValue(holderPid);
-  const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}::${holderStartedAt || "unknown"}`;
+  const wakeupTargetLeaseKey = `${job.projectId}::${job.sessionId}::${holderPid}`;
   let activatedOrigin = false;
 
   try {
@@ -1131,7 +1121,6 @@ async function testPollerDoesNotStealNotificationWhenOriginBecomesLiveBeforePers
             projectId: job.projectId,
             sessionId: job.sessionId,
             processPid: holderPid,
-            processStartedAt: holderStartedAt,
             updatedAt: new Date().toISOString(),
           });
         },

@@ -16,6 +16,12 @@ history is kept below the divider.
 
 ### Fixed
 
+- a running job is no longer marked failed because another session uses a different time zone or locale, the system time zone changed, or `ps` is unavailable. Oracle recognizes a worker by its command line, and leaves a job alone while it cannot check or stop the worker, instead of treating the worker as gone
+- a worker records itself before it opens a browser, and does not start a job that was cancelled or failed while the worker was launching
+- `/oracle-cancel` reaches a worker this session cannot check or signal, such as one in another container: the worker stops itself at its next heartbeat. Cancelling again after 3 minutes without a heartbeat releases the job
+- cancelling a job while its worker is starting no longer leaves a browser or a copy of the signed-in profile behind
+- cleaning up a finished job no longer releases its ChatGPT or Grok conversation while a follow-up is using it
+- a missing Node binary fails the submission with the reason; it could crash the host session
 - `/oracle-auth` reads sign-in cookies on macOS from Chrome 158 or newer when the browser runs from a custom user data directory; it returned none before. With `auth.chromiumKeychain`, the auth log now also counts cookies it cannot decrypt instead of dropping them silently.
 - `oracle_read` and `/oracle-read` no longer split a surrogate pair at the 4,000-UTF-16-unit preview boundary.
 

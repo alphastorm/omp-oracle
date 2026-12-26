@@ -57,7 +57,6 @@ export const SUBMIT_OUTPUT = Type.Union([
     provider,
     ...model,
     queue,
-    workerPid: optionalInteger,
     archivePath: Type.String(),
     archiveBytes: optionalInteger,
     archiveFileCount: optionalInteger,

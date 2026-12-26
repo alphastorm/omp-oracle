@@ -1,11 +1,11 @@
 // Purpose: Provide shared process-identity and termination helpers for oracle runtime, worker, and queue coordination.
-// Responsibilities: Read stable process start identities, detect liveness, wait for freshly spawned processes, terminate tracked processes safely, and run and close agent-browser driver sessions.
+// Responsibilities: Tell whether a job's worker is alive, dead, or unverifiable, stop verified workers, spawn detached ones, and run and close agent-browser driver sessions.
 // Scope: Local process coordination only; job-state mutation and queue semantics stay in higher-level helpers.
 // Usage: Imported by lib/jobs.ts, lib/runtime.ts, worker/run-job.mjs, worker/auth-bootstrap.mjs, and shared state helpers.
-// Invariants/Assumptions: Process identity is validated with `ps -o lstart=` to defend against PID reuse on macOS.
+// Invariants/Assumptions: A worker is its PID plus a command line that names its job; a worker that cannot be checked is "unknown", never dead.
 
 import { execFile, execFileSync, spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { rm } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
@@ -13,8 +13,9 @@ import { sweetCookieSafeStoragePasswordScrubbedEnv } from "./browser-profile-hel
 import { agentBrowserSpawnOptions } from "./agent-browser-env.mjs";
 import { sleep } from "./time-helpers.mjs";
 
-/** @typedef {import("./process-helpers.d.mts").OracleTrackedProcessOptions} OracleTrackedProcessOptions */
-/** @typedef {import("./process-helpers.d.mts").OracleDetachedProcessHandle} OracleDetachedProcessHandle */
+/** @typedef {import("./process-helpers.d.mts").OracleWorkerProcess} OracleWorkerProcess */
+/** @typedef {import("./process-helpers.d.mts").OracleWorkerState} OracleWorkerState */
+/** @typedef {import("./process-helpers.d.mts").OracleWorkerRegistration} OracleWorkerRegistration */
 /** @typedef {import("./process-helpers.d.mts").OracleRunCommandOptions} OracleRunCommandOptions */
 /** @typedef {import("./process-helpers.d.mts").OracleRunCommandResult} OracleRunCommandResult */
 
@@ -214,96 +215,138 @@ export async function closeAgentBrowserSession(binary, sessionArgs, sessionName,
   return true;
 }
 
-const PROCESS_START_TIME_CACHE_TTL_MS = 2_000;
-/** @type {Map<number, { startedAt: string; readAt: number }>} */
-const processStartTimeCache = new Map();
+const PROCESS_COMMAND_CACHE_TTL_MS = 2_000;
+/** @type {Map<number, { command: string; readAt: number }>} */
+const processCommandCache = new Map();
+/** Set once read: neither the running kernel nor this process's PID namespace can change. @type {string | undefined} */
+let ownPidView;
 
 /** @param {number | undefined} pid @returns {pid is number} */
 function isValidProcessPid(pid) {
   return typeof pid === "number" && Number.isInteger(pid) && pid > 0;
 }
 
-/** @param {number} pid @returns {string | undefined} */
-function readProcessStartedAtSynchronously(pid) {
+/**
+ * When a process started, as the process table prints it.
+ * @param {number | undefined} pid
+ * @param {NodeJS.ProcessEnv} [locale] variables that fix the text's language; by default it follows this process's own
+ * @returns {string | undefined}
+ */
+function readProcessStartText(pid, locale = {}) {
+  if (!isValidProcessPid(pid)) return undefined;
+  const env = { ...sweetCookieSafeStoragePasswordScrubbedEnv(), ...locale };
   try {
-    const startedAt = (process.platform === "win32"
+    return (process.platform === "win32"
       ? execFileSync("powershell.exe", [
         "-NoLogo",
         "-NoProfile",
         "-Command",
         `$p = Get-Process -Id ${Number(pid)} -ErrorAction SilentlyContinue; if ($p) { $p.StartTime.ToUniversalTime().ToString('o') }`,
-      ], { encoding: "utf8", env: sweetCookieSafeStoragePasswordScrubbedEnv() })
-      : execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env: sweetCookieSafeStoragePasswordScrubbedEnv() })).trim();
-    if (startedAt) {
-      processStartTimeCache.set(pid, { startedAt, readAt: Date.now() });
-      return startedAt;
-    }
+      ], { encoding: "utf8", env })
+      : execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], { encoding: "utf8", env, stdio: ["ignore", "pipe", "ignore"] })).trim() || undefined;
   } catch {
-    // An unavailable process table leaves callers free to retry on the next read.
+    return undefined;
   }
-  processStartTimeCache.delete(pid);
-  return undefined;
 }
 
 /**
  * @param {number | undefined} pid
- * @returns {string | undefined}
+ * @returns {number | undefined} when the process started, in epoch milliseconds
  */
-export function readProcessStartedAt(pid) {
-  if (!isValidProcessPid(pid)) return undefined;
-  if (pid !== process.pid && !isProcessAlive(pid)) return undefined;
-  const cached = processStartTimeCache.get(pid);
-  if (cached && (pid === process.pid || Date.now() - cached.readAt < PROCESS_START_TIME_CACHE_TTL_MS)) return cached.startedAt;
-  return readProcessStartedAtSynchronously(pid);
+export function readProcessStartMs(pid) {
+  const startedAtMs = Date.parse(readProcessStartText(pid, { LC_ALL: "C" }) ?? "");
+  return Number.isFinite(startedAtMs) ? startedAtMs : undefined;
 }
 
 /**
- * Bypass the short-lived cache before any signal-sending identity decision.
- * @param {number | undefined} pid
- * @returns {string | undefined}
+ * Names the set of processes this process can address by PID: on Linux the running kernel and the PID namespace,
+ * elsewhere the platform, which has a single one.
+ * @returns {string | undefined} undefined when Linux does not show it, or shows another namespace's /proc
  */
-export function readProcessStartedAtFresh(pid) {
-  if (!isValidProcessPid(pid)) return undefined;
-  if (pid === process.pid) return readProcessStartedAt(pid);
-  if (!isProcessAlive(pid)) return undefined;
-  return readProcessStartedAtSynchronously(pid);
+export function readPidView() {
+  if (ownPidView) return ownPidView;
+  if (process.platform !== "linux") return ownPidView = process.platform;
+  try {
+    if (readlinkSync("/proc/self") !== String(process.pid)) return undefined;
+    return ownPidView = `linux:${readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim()}:${readlinkSync("/proc/self/ns/pid")}`;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Populate process identities in one asynchronous process-table read, preserving lstart spacing.
+ * The fields a worker writes to its job before it touches anything else. Releases through 0.4.19 identify a worker by
+ * `workerStartedAt`, so it is still recorded for them. `workerPidView` repeats the PID and start time it describes: an
+ * older release that takes the job over replaces those two and leaves the view behind, which then no longer applies.
+ * @returns {OracleWorkerRegistration}
+ */
+export function describeOwnWorker() {
+  const workerPid = process.pid;
+  const workerStartedAt = readProcessStartText(workerPid);
+  return { workerPid, workerStartedAt, workerPidView: { id: readPidView() ?? "unreadable", pid: workerPid, startedAt: workerStartedAt } };
+}
+
+/**
+ * @param {number} pid
+ * @param {boolean} fresh skip the short-lived cache
+ * @returns {string | undefined} undefined when the command line cannot be read; empty for a Linux process that has exited but is not reaped
+ */
+function readProcessCommand(pid, fresh) {
+  if (process.platform === "linux") {
+    if (!readPidView()) return undefined;
+    try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ").trim(); }
+    catch { return undefined; }
+  }
+  const cached = processCommandCache.get(pid);
+  if (!fresh && cached && Date.now() - cached.readAt < PROCESS_COMMAND_CACHE_TTL_MS) return cached.command;
+  processCommandCache.delete(pid);
+  try {
+    const { file, args } = processCommandQuery([pid]);
+    const stdout = execFileSync(file, args, { encoding: "utf8", env: sweetCookieSafeStoragePasswordScrubbedEnv(), stdio: ["ignore", "pipe", "ignore"] });
+    cacheProcessCommands(stdout, new Set([pid]));
+  } catch {
+    // An unavailable process table proves nothing about the process.
+  }
+  return processCommandCache.get(pid)?.command;
+}
+
+/** @param {number[]} pids @returns {{ file: string; args: string[] }} a query that prints `<pid> <command line>` per process */
+function processCommandQuery(pids) {
+  return process.platform === "win32"
+    ? { file: "powershell.exe", args: ["-NoLogo", "-NoProfile", "-Command", `Get-CimInstance Win32_Process -Filter "${pids.map((pid) => `ProcessId=${pid}`).join(" OR ")}" | ForEach-Object { "$($_.ProcessId) $($_.CommandLine)" }`] }
+    : { file: "ps", args: ["-ww", "-o", "pid=,command=", "-p", pids.join(",")] };
+}
+
+/** @param {string} stdout @param {Set<number>} pids */
+function cacheProcessCommands(stdout, pids) {
+  const readAt = Date.now();
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
+    // `(node)` is what ps prints for a process whose arguments it could not read.
+    if (match && pids.has(Number(match[1])) && !/^\(.*\)$/.test(match[2])) processCommandCache.set(Number(match[1]), { command: match[2], readAt });
+  }
+}
+
+/**
+ * Read several command lines in one asynchronous process-table query, so the checks that follow do not block the host.
  * @param {Iterable<number | undefined>} pids
  * @returns {Promise<void>}
  */
-export async function primeProcessStartedAt(pids) {
+export async function primeProcessCommands(pids) {
+  if (process.platform === "linux") return;
   const now = Date.now();
+  /** @type {Set<number>} */
   const pending = new Set();
   for (const pid of pids) {
     if (!isValidProcessPid(pid) || !isProcessAlive(pid)) continue;
-    const cached = processStartTimeCache.get(pid);
-    if (cached && (pid === process.pid || now - cached.readAt < PROCESS_START_TIME_CACHE_TTL_MS)) continue;
-    pending.add(pid);
+    const cached = processCommandCache.get(pid);
+    if (!cached || now - cached.readAt >= PROCESS_COMMAND_CACHE_TTL_MS) pending.add(pid);
   }
   if (pending.size === 0) return;
-  const ids = [...pending].join(",");
-  const windows = process.platform === "win32";
-  const args = windows
-    ? ["-NoLogo", "-NoProfile", "-Command", `Get-Process -Id ${ids} -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Id) $($_.StartTime.ToUniversalTime().ToString('o'))" }`]
-    : ["-o", "pid=,lstart=", "-p", ids];
+  const { file, args } = processCommandQuery([...pending]);
   await new Promise((resolve) => {
-    execFile(windows ? "powershell.exe" : "ps", args, {
-      encoding: "utf8",
-      timeout: 5_000,
-      env: sweetCookieSafeStoragePasswordScrubbedEnv(),
-    }, (error, stdout) => {
-      if (!error) {
-        const readAt = Date.now();
-        for (const line of stdout.split(/\r?\n/)) {
-          const match = /^\s*(\d+)\s+(.+?)\s*$/.exec(line);
-          if (!match) continue;
-          const pid = Number(match[1]);
-          if (pending.has(pid)) processStartTimeCache.set(pid, { startedAt: match[2], readAt });
-        }
-      }
+    execFile(file, args, { encoding: "utf8", timeout: 5_000, env: sweetCookieSafeStoragePasswordScrubbedEnv() }, (error, stdout) => {
+      if (!error) cacheProcessCommands(stdout, pending);
       resolve(undefined);
     });
   });
@@ -320,92 +363,69 @@ export function isProcessAlive(pid) {
     return true;
   } catch (error) {
     if (error && typeof error === "object" && "code" in error && error.code === "ESRCH") {
-      processStartTimeCache.delete(pid);
+      processCommandCache.delete(pid);
       return false;
     }
     return true;
   }
 }
 
-/**
- * @param {number | undefined} pid
- * @param {string | undefined} startedAt
- * @returns {boolean}
- */
-export function isTrackedProcessAlive(pid, startedAt) {
-  const currentStartedAt = readProcessStartedAt(pid);
-  if (!currentStartedAt) return false;
-  return startedAt ? currentStartedAt === startedAt : true;
-}
-
-/** @param {number} pid @param {string} startedAt */
-function isTrackedProcessAliveFresh(pid, startedAt) {
-  return readProcessStartedAtFresh(pid) === startedAt;
+/** Every release starts a worker as `<node> <path>/run-job.mjs <job id> [...]`; Windows may quote each part. @param {string} command @param {string} jobId */
+function commandRunsWorker(command, jobId) {
+  return new RegExp(`[\\\\/]run-job\\.mjs["']?\\s+["']?${jobId}(?:["'\\s]|$)`).test(command);
 }
 
 /**
- * @param {number | undefined} pid
- * @param {number} [timeoutMs]
- * @returns {Promise<string | undefined>}
+ * Whether the process recorded for a job is still that job's worker. Its command line names the job, which holds in any
+ * time zone, locale, or clock and for workers of every release. "unknown" means the process could not be checked: its
+ * command line is unreadable, or it recorded a PID view that is not this process's. Callers must not treat that as dead.
+ * @param {OracleWorkerProcess} worker
+ * @param {{ fresh?: boolean }} [options] `fresh` skips the short-lived cache; use it before signalling a worker that is "alive"
+ * @returns {OracleWorkerState}
  */
-export async function waitForProcessStartedAt(pid, timeoutMs = 2_000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const startedAt = readProcessStartedAtFresh(pid);
-    if (startedAt) return startedAt;
-    await sleep(100);
-  }
-  return readProcessStartedAtFresh(pid);
+export function readWorkerState(worker, { fresh = false } = {}) {
+  const { id, workerPid: pid, workerPidView: view } = worker;
+  if (!isValidProcessPid(pid)) return "dead";
+  const describesThisWorker = view?.pid === pid && view.startedAt === worker.workerStartedAt;
+  if (describesThisWorker && view.id !== readPidView()) return "unknown";
+  if (!isProcessAlive(pid)) return "dead";
+  let command = readProcessCommand(pid, fresh);
+  // A cached line may describe whichever process had this PID before: only a fresh read can say the worker is gone.
+  if (!fresh && command !== undefined && !command.includes(id)) command = readProcessCommand(pid, true);
+  if (command === undefined) return isProcessAlive(pid) ? "unknown" : "dead";
+  if (!command.includes(id)) return "dead";
+  return commandRunsWorker(command, id) ? "alive" : "unknown";
 }
 
 /**
- * @param {number | undefined} pid
- * @param {string | undefined} startedAt
- * @param {OracleTrackedProcessOptions} [options]
- * @returns {Promise<boolean>}
+ * Stop a job's worker: SIGTERM, then SIGKILL. Each signal follows a fresh identity check in the same tick. macOS and Linux
+ * hand out PIDs in ascending order and wrap around, so a worker that exits in between cannot have its PID reused by then.
+ * Waiting polls only for the PID, not the process table.
+ * @param {OracleWorkerProcess} worker
+ * @param {{ termGraceMs?: number; killGraceMs?: number }} [options]
+ * @returns {Promise<"stopped" | "running" | "unknown">} "unknown" means nothing was signalled, or the worker became unverifiable
  */
-export async function terminateTrackedProcess(pid, startedAt, options = {}) {
-  if (!isValidProcessPid(pid)) return true;
-  const currentStartedAt = readProcessStartedAtFresh(pid);
-  if (!currentStartedAt) return true;
-  if (startedAt && currentStartedAt !== startedAt) return false;
-  const expectedStartedAt = startedAt || currentStartedAt;
-
-  const termGraceMs = options.termGraceMs ?? 5_000;
-  const killGraceMs = options.killGraceMs ?? 2_000;
-
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    return !isTrackedProcessAliveFresh(pid, expectedStartedAt);
+export async function stopWorkerProcess(worker, options = {}) {
+  const pid = worker.workerPid;
+  /** @type {[NodeJS.Signals, number][]} */
+  const steps = [["SIGTERM", options.termGraceMs ?? 5_000], ["SIGKILL", options.killGraceMs ?? 2_000]];
+  for (const [signal, graceMs] of steps) {
+    const state = readWorkerState(worker, { fresh: true });
+    if (state !== "alive") return state === "dead" ? "stopped" : "unknown";
+    try { process.kill(/** @type {number} */ (pid), signal); }
+    catch { break; }
+    const deadline = Date.now() + graceMs;
+    while (isProcessAlive(pid) && Date.now() < deadline) await sleep(100);
   }
-
-  const termDeadline = Date.now() + termGraceMs;
-  while (Date.now() < termDeadline) {
-    if (!isTrackedProcessAliveFresh(pid, expectedStartedAt)) return true;
-    await sleep(250);
-  }
-
-  if (!isTrackedProcessAliveFresh(pid, expectedStartedAt)) return true;
-  try {
-    process.kill(pid, "SIGKILL");
-  } catch {
-    return !isTrackedProcessAliveFresh(pid, expectedStartedAt);
-  }
-
-  const killDeadline = Date.now() + killGraceMs;
-  while (Date.now() < killDeadline) {
-    if (!isTrackedProcessAliveFresh(pid, expectedStartedAt)) return true;
-    await sleep(250);
-  }
-
-  return !isTrackedProcessAliveFresh(pid, expectedStartedAt);
+  const state = readWorkerState(worker, { fresh: true });
+  if (state === "alive") return "running";
+  return state === "dead" ? "stopped" : "unknown";
 }
 
 /**
  * @param {string} scriptPath
  * @param {string[]} args
- * @returns {Promise<OracleDetachedProcessHandle>}
+ * @returns {Promise<number | undefined>} the PID, once the process has started; rejects when it cannot start
  */
 export async function spawnDetachedNodeProcess(scriptPath, args = []) {
   const child = spawn(resolveNodeExecutable(), [scriptPath, ...args], {
@@ -414,8 +434,9 @@ export async function spawnDetachedNodeProcess(scriptPath, args = []) {
     stdio: "ignore",
   });
   child.unref();
-  return {
-    pid: child.pid,
-    startedAt: await waitForProcessStartedAt(child.pid),
-  };
+  await new Promise((resolve, reject) => {
+    child.once("spawn", resolve);
+    child.once("error", reject);
+  });
+  return child.pid;
 }

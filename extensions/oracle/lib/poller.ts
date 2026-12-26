@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { buildOracleStatusText, buildOracleWakeupBatchNotificationContent, buildOracleWakeupNotificationContent, type OracleReadinessStatus } from "../shared/job-observability-helpers.mjs";
-import { isProcessAlive, primeProcessStartedAt, readProcessStartedAt } from "../shared/process-helpers.mjs";
+import { isProcessAlive, primeProcessCommands, readPidView } from "../shared/process-helpers.mjs";
 import { parseTimestamp } from "../shared/time-helpers.mjs";
 import { isLockTimeoutError, listLeaseMetadata, releaseLease, withGlobalReconcileLock, writeLeaseMetadata } from "./locks.js";
 import {
@@ -62,7 +62,8 @@ interface OracleWakeupTargetLeaseMetadata {
   projectId: string;
   sessionId: string;
   processPid: number;
-  processStartedAt?: string;
+  /** Where `processPid` means something; absent in leases written through 0.4.19. */
+  pidView?: string;
   updatedAt: string;
 }
 
@@ -101,45 +102,33 @@ function jobMatchesContext(job: { projectId: string; sessionId: string }, sessio
   return job.projectId === projectId && job.sessionId === sessionId;
 }
 
-function getWakeupTargetLeaseKey(sessionKey: string, processPid = process.pid, processStartedAt = readProcessStartedAt(process.pid) || "unknown"): string {
-  return `${sessionKey}::${processPid}::${processStartedAt}`;
+function getWakeupTargetLeaseKey(sessionKey: string): string {
+  return `${sessionKey}::${readPidView()}::${process.pid}`;
 }
 
-/** Releases wake-up targets that are malformed, stale, or whose process is gone, without reading the process table. */
-async function releaseDeadWakeupTargetLeases(now = Date.now()): Promise<OracleWakeupTargetLeaseMetadata[]> {
-  const remaining: OracleWakeupTargetLeaseMetadata[] = [];
+/**
+ * Releases wake-up targets that are malformed, stale, or whose process is gone, and returns the rest. A live session refreshes
+ * its lease on every poll, so a PID reused by another process can hold a dead session's lease only until it goes stale.
+ */
+async function collectLiveWakeupTargetLeases(now = Date.now()): Promise<OracleWakeupTargetLeaseMetadata[]> {
+  const live: OracleWakeupTargetLeaseMetadata[] = [];
   for (const lease of listLeaseMetadata<OracleWakeupTargetLeaseMetadata>(WAKEUP_TARGET_LEASE_KIND)) {
     const leaseKey = lease?.leaseKey;
     const updatedAtMs = parseTimestamp(lease?.updatedAt);
     const stale = updatedAtMs !== undefined && now - updatedAtMs > WAKEUP_TARGET_STALE_MS;
     const missingIdentity = !lease?.projectId || !lease?.sessionId || !lease?.processPid || !leaseKey;
-    if (missingIdentity || stale || !isProcessAlive(lease.processPid)) {
+    const pidIsMeaningful = !lease?.pidView || lease.pidView === readPidView();
+    if (missingIdentity || stale || (pidIsMeaningful && !isProcessAlive(lease.processPid))) {
       if (leaseKey) await releaseLease(WAKEUP_TARGET_LEASE_KIND, leaseKey).catch(() => undefined);
       continue;
     }
-    remaining.push(lease);
+    live.push(lease);
   }
-  return remaining;
-}
-
-async function collectLiveWakeupTargetLeases(now = Date.now()): Promise<Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }>> {
-  const leases = await releaseDeadWakeupTargetLeases(now);
-  await primeProcessStartedAt(leases.map((lease) => lease.processPid));
-  const liveTargets: Array<OracleWakeupTargetLeaseMetadata & { sessionKey: string }> = [];
-  for (const lease of leases) {
-    // A pid whose start time is unreadable or differs from the lease's now belongs to another process.
-    const currentStartedAt = readProcessStartedAt(lease.processPid);
-    if (!currentStartedAt || (lease.processStartedAt && currentStartedAt !== lease.processStartedAt)) {
-      await releaseLease(WAKEUP_TARGET_LEASE_KIND, lease.leaseKey).catch(() => undefined);
-      continue;
-    }
-    liveTargets.push({ ...lease, sessionKey: `${lease.projectId}::${lease.sessionId}` });
-  }
-  return liveTargets;
+  return live;
 }
 
 async function collectLiveWakeupTargets(now = Date.now()): Promise<Set<string>> {
-  return new Set((await collectLiveWakeupTargetLeases(now)).map((lease) => lease.sessionKey));
+  return new Set((await collectLiveWakeupTargetLeases(now)).map((lease) => `${lease.projectId}::${lease.sessionId}`));
 }
 
 function jobHasLiveWakeupTarget(job: { projectId: string; sessionId: string }, liveWakeupTargets: Set<string>): boolean {
@@ -205,7 +194,7 @@ async function primeStatusPids(snapshot: OraclePollerContextSnapshot): Promise<O
   const jobs = listSessionJobs(snapshot);
   const workerPids = jobs.filter((job) => isActiveOracleJob(job)).map((job) => job.workerPid);
   if (workerPids.length === 0) return jobs;
-  await primeProcessStartedAt(workerPids);
+  await primeProcessCommands(workerPids);
   // A worker can finish while the process table is read; count what it wrote.
   return listSessionJobs(snapshot);
 }
@@ -283,26 +272,24 @@ async function scan(
   lifecycle: OraclePollerLifecycle = {},
 ): Promise<void> {
   if (lifecycle.isActive?.() === false) return;
-  await primeProcessStartedAt([process.pid]);
   const currentSessionFile = snapshot.sessionFile;
   const pollerKey = getPollerSessionKey(currentSessionFile, snapshot.cwd);
   const notificationClaimant = `${pollerKey}:${process.pid}`;
 
   const projectId = getProjectId(snapshot.cwd);
   const sessionId = getSessionId(currentSessionFile, projectId);
-  const processStartedAt = readProcessStartedAt(process.pid);
-  const wakeupTargetLeaseKey = getWakeupTargetLeaseKey(pollerKey, process.pid, processStartedAt || "unknown");
+  const wakeupTargetLeaseKey = getWakeupTargetLeaseKey(pollerKey);
   const resolveLiveWakeupTargets = hooks.collectLiveWakeupTargets ?? collectLiveWakeupTargets;
   await writeLeaseMetadata(WAKEUP_TARGET_LEASE_KIND, wakeupTargetLeaseKey, {
     leaseKey: wakeupTargetLeaseKey,
     projectId,
     sessionId,
     processPid: process.pid,
-    processStartedAt,
+    pidView: readPidView() ?? "unreadable",
     updatedAt: new Date().toISOString(),
   }).catch(() => undefined);
   if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;
-  await releaseDeadWakeupTargetLeases();
+  await collectLiveWakeupTargetLeases();
 
   try {
     await withGlobalReconcileLock(
@@ -335,7 +322,7 @@ async function scan(
   // One project identity decides the whole pass, so the empty target set below stands in only where no decision reads it.
   const candidateProjectId = getProjectId(snapshot.cwd);
   const pendingJobs = terminalJobs.filter((job) => !job.notifiedAt && !shouldPruneTerminalJob(job, now) && shouldRequestWakeup(job, now));
-  // Reading other sessions' process identities costs a process-table read; only a job this session does not own can fall back to it.
+  // Other sessions' leases matter only for a job this session does not own.
   const needsLiveWakeupTargets = pendingJobs.some((job) => hasPersistedOriginSession(job) && job.projectId === candidateProjectId
     && !jobMatchesContext(job, currentSessionFile, snapshot.cwd, candidateProjectId));
   const liveWakeupTargets = needsLiveWakeupTargets ? await resolveLiveWakeupTargets() : new Set<string>();

@@ -5,15 +5,14 @@
 // Invariants/Assumptions: Queued jobs have durable ids/archive paths, and callers provide side-effect callbacks that preserve atomic job updates.
 
 import { existsSync } from "node:fs";
-import { isTrackedProcessAlive } from "./process-helpers.mjs";
+import { readWorkerState } from "./process-helpers.mjs";
 
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleAdmissionBlockingJobLike} OracleAdmissionBlockingJobLike */
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleConversationLeaseMetadataLike} OracleConversationLeaseMetadataLike */
-/** @typedef {import("./job-coordination-helpers.d.mts").OracleDurableWorkerHandoffJobLike} OracleDurableWorkerHandoffJobLike */
 /** @typedef {import("./job-coordination-helpers.d.mts").OracleRuntimeLeaseMetadataLike} OracleRuntimeLeaseMetadataLike */
 
 /**
- * @param {OracleDurableWorkerHandoffJobLike | undefined} job
+ * @param {{ status?: string } | undefined} job
  * @returns {boolean}
  */
 export function isQueuedOracleJob(job) {
@@ -40,34 +39,16 @@ export function compareQueuedOracleJobs(left, right) {
 }
 
 /**
- * @param {OracleDurableWorkerHandoffJobLike | undefined} job
- * @returns {boolean}
- */
-export function hasDurableWorkerHandoff(job) {
-  if (!job || job.status === "queued") return false;
-  if (job.workerPid) return true;
-  return false;
-}
-
-/**
+ * Whether a job still occupies capacity. An active job or an unfinished cleanup does whatever its worker's state; a job
+ * that ended and finished cleaning up does only while its worker is known to be running.
  * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
  * @returns {boolean}
  */
-export function hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
-  if (!job?.workerPid) return false;
-  return isTrackedProcessAliveFn(job.workerPid, job.workerStartedAt);
-}
-
-/**
- * @param {OracleAdmissionBlockingJobLike | undefined} job
- * @param {(pid: number | undefined, startedAt?: string) => boolean} [isTrackedProcessAliveFn]
- * @returns {boolean}
- */
-export function jobBlocksAdmission(job, isTrackedProcessAliveFn = isTrackedProcessAlive) {
-  return ["preparing", "submitted", "waiting"].includes(String(job?.status || "")) ||
-    job?.cleanupPending === true ||
-    hasAdmissionBlockingWorker(job, isTrackedProcessAliveFn);
+export function jobBlocksAdmission(job) {
+  if (!job) return false;
+  return ["preparing", "submitted", "waiting"].includes(String(job.status || "")) ||
+    job.cleanupPending === true ||
+    readWorkerState(job) === "alive";
 }
 
 /**
@@ -105,21 +86,17 @@ export function buildConversationLeaseMetadata(job, createdAt) {
 
 /**
  * @template {{ id: string; archivePath: string }} TJob
- * @template TWorker
- * @param {import("./job-coordination-helpers.d.mts").OracleQueuedPromotionOptions<TJob, TWorker>} options
+ * @param {import("./job-coordination-helpers.d.mts").OracleQueuedPromotionOptions<TJob>} options
  * @returns {Promise<{ promotedJobIds: string[] }>}
  */
 export async function runQueuedJobPromotionPass(options) {
   const promotedJobIds = [];
   const isQueuedJob = options.isQueuedJob ?? isQueuedOracleJob;
-  const durableHandoff = options.hasDurableWorkerHandoff ?? hasDurableWorkerHandoff;
 
   for (const queuedJob of options.listQueuedJobs()) {
     const promotedAt = new Date().toISOString();
     let runtimeLeaseAcquired = false;
     let conversationLeaseAcquired = false;
-    /** @type {TWorker | undefined} */
-    let spawnedWorker;
 
     try {
       const current = options.refreshJob(queuedJob.id);
@@ -142,33 +119,23 @@ export async function runQueuedJobPromotionPass(options) {
       conversationLeaseAcquired = true;
 
       await options.markSubmitted(current, promotedAt);
-      spawnedWorker = await options.spawnWorker(current);
-      await options.persistWorker(current, spawnedWorker);
+      // Once its worker has started, the job is the worker's: it records itself, and nothing here can fail the job any more.
+      await options.spawnWorker(current);
       promotedJobIds.push(current.id);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       const latest = options.readLatestJob(queuedJob.id);
-      if (spawnedWorker && durableHandoff(latest)) {
-        promotedJobIds.push(queuedJob.id);
-        await options.onDurableHandoff?.(queuedJob, latest);
-        continue;
-      }
-      if (spawnedWorker) {
-        await options.terminateSpawnedWorker(spawnedWorker).catch(() => undefined);
-      }
       if (latest && !options.isTerminalJob(latest)) {
         await options.failQueuedPromotion(latest, message, promotedAt);
       }
-      const failureOutcome = await options.cleanupAfterFailure({
+      await options.cleanupAfterFailure({
         job: queuedJob,
         latest,
         error,
         at: promotedAt,
-        spawnedWorker,
         runtimeLeaseAcquired,
         conversationLeaseAcquired,
       });
-      if (failureOutcome === "break") break;
     }
   }
 
