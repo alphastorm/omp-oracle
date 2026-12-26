@@ -785,6 +785,20 @@ export function findDialogCloseEntry(snapshot) {
 }
 
 /**
+ * The button that lets a send continue when ChatGPT answers it with the notice "Pro consumes usage faster". The message
+ * stays in the composer until the notice is acknowledged, and is sent right after. Matched by the heading, because
+ * "Got it" alone can belong to any dialog.
+ * @param {string} snapshot
+ * @returns {SnapshotEntry | undefined}
+ */
+export function findUsageNoticeEntry(snapshot) {
+  /** @type {SnapshotEntry[]} */
+  const entries = parseSnapshotEntries(snapshot);
+  if (!entries.some((entry) => entry.kind === "heading" && /\bconsumes usage faster$/i.test(entry.label || ""))) return undefined;
+  return entries.find((entry) => entry.kind === "button" && !entry.disabled && entry.label === "Got it");
+}
+
+/**
  * Browser-side and closure-free (evaluated in the page through toString): true once the control
  * matching `selector` is visible, enabled, hit-testable at its center, and has not moved for
  * `stableSamples` consecutive samples; false at the deadline. Timer sampling, never

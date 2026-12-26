@@ -44,6 +44,7 @@ export declare function isChatGptComposerEntry(entry: import("./artifact-heurist
 export declare function isChatGptStopEntry(entry: import("./artifact-heuristics.d.mts").SnapshotEntry): boolean;
 export declare function snapshotHasUsableComposerControls(snapshot: string): boolean;
 export declare function findDialogCloseEntry(snapshot: string): import("./artifact-heuristics.d.mts").SnapshotEntry | undefined;
+export declare function findUsageNoticeEntry(snapshot: string): import("./artifact-heuristics.d.mts").SnapshotEntry | undefined;
 export declare function waitForStationaryControl(selector: string, options?: { stableSamples?: number; intervalMs?: number; timeoutMs?: number }): Promise<boolean>;
 export declare function snapshotHasModelOpener(snapshot: string): boolean;
 export declare function matchesModelConfigurationOpener(entry: import("./artifact-heuristics.d.mts").SnapshotEntry): boolean;

@@ -55,6 +55,7 @@ import {
   CHATGPT_MODEL_PICKER_SELECTOR,
   deriveAssistantCompletionSignature,
   findDialogCloseEntry,
+  findUsageNoticeEntry,
   isChatGptComposerEntry,
   matchesCompactIntelligenceControlLabel,
   matchesModelConfigurationOpener,
@@ -1245,6 +1246,7 @@ async function sendAcceptanceState(job, baselineAssistantCount) {
     assistantCount: Math.max(baselineAssistantCount, messages.length),
     stopStreaming: isGrokJob(job) ? snapshot.includes(GROK_LABELS.stop) : chatGptStreamingVisible(snapshot),
     transientErrorText: visibleBlockerInSnapshot(snapshot) || "",
+    usageNotice: findUsageNoticeEntry(snapshot),
   };
 }
 
@@ -1276,6 +1278,10 @@ async function waitForSendAccepted(job, beforeSend) {
     const afterSend = await sendAcceptanceState(job, beforeSend.assistantCount || 0);
     if (afterSend.transientErrorText) throw new Error(formatProviderTransientErrorMessage(job, afterSend.transientErrorText, "waiting for send acceptance"));
     if (providerSendAccepted(beforeSend, afterSend)) return true;
+    if (afterSend.usageNotice) {
+      await log("ChatGPT holds the message behind its notice that Pro consumes usage faster; acknowledging it");
+      await clickRef(job, afterSend.usageNotice.ref).catch(() => undefined);
+    }
     await sleep(500);
   }
   return false;
