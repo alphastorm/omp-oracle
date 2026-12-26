@@ -154,6 +154,8 @@ let browserProcessError;
 let cleaningUpBrowser = false;
 let cleaningUpRuntime = false;
 let shuttingDown = false;
+/** The copy of the seed profile, once begun. Removing the profile while it is still being written would leave parts of it behind. @type {Promise<void> | undefined} */
+let profileCopy;
 /** Cleans up after the job and exits; does nothing until this process has claimed one. @type {(cause: string) => void} */
 let requestShutdown = () => undefined;
 let lastHeartbeatMs = 0;
@@ -315,6 +317,28 @@ function assertSafeRuntimeProfilePath(path, label, config = undefined) {
   }
 }
 
+function assertNotShuttingDown() {
+  if (shuttingDown) throw new Error("Oracle worker is shutting down.");
+}
+
+async function copySeedProfile(seedDir, runtimeProfileDir, cloneStrategy) {
+  await rm(runtimeProfileDir, { recursive: true, force: true }).catch(() => undefined);
+  await ensurePrivateDir(dirname(runtimeProfileDir));
+  if (cloneStrategy === "apfs-clone" && await cpSupportsApfsClone()) {
+    try {
+      await spawnCommand(CP_BIN, ["-cR", seedDir, runtimeProfileDir], { timeoutMs: PROFILE_CLONE_TIMEOUT_MS });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      await log(`APFS clone copy failed; falling back to recursive copy: ${message}`);
+      await rm(runtimeProfileDir, { recursive: true, force: true }).catch(() => undefined);
+      await spawnCommand(CP_BIN, ["-R", seedDir, runtimeProfileDir], { timeoutMs: PROFILE_CLONE_TIMEOUT_MS });
+    }
+  } else {
+    await copyDirectory(seedDir, runtimeProfileDir, { recursive: true, force: true, verbatimSymlinks: true });
+  }
+  await removeChromiumProcessSingletonArtifacts(runtimeProfileDir);
+}
+
 async function cloneSeedProfileToRuntime(job) {
   const seedDir = job.config.browser.authSeedProfileDir;
   assertSafeRuntimeProfilePath(seedDir, "auth seed profile", job.config);
@@ -327,21 +351,10 @@ async function cloneSeedProfileToRuntime(job) {
   const seedGeneration = existsSync(seedGenerationPath) ? (await readFile(seedGenerationPath, "utf8")).trim() || undefined : undefined;
 
   await withLock(ORACLE_STATE_DIR, "auth", "global", { jobId: job.id, processPid: process.pid, action: "cloneSeedProfile" }, async () => {
-    await rm(job.runtimeProfileDir, { recursive: true, force: true }).catch(() => undefined);
-    await ensurePrivateDir(dirname(job.runtimeProfileDir));
-    if (job.config.browser.cloneStrategy === "apfs-clone" && await cpSupportsApfsClone()) {
-      try {
-        await spawnCommand(CP_BIN, ["-cR", seedDir, job.runtimeProfileDir], { timeoutMs: PROFILE_CLONE_TIMEOUT_MS });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        await log(`APFS clone copy failed; falling back to recursive copy: ${message}`);
-        await rm(job.runtimeProfileDir, { recursive: true, force: true }).catch(() => undefined);
-        await spawnCommand(CP_BIN, ["-R", seedDir, job.runtimeProfileDir], { timeoutMs: PROFILE_CLONE_TIMEOUT_MS });
-      }
-    } else {
-      await copyDirectory(seedDir, job.runtimeProfileDir, { recursive: true, force: true, verbatimSymlinks: true });
-    }
-    await removeChromiumProcessSingletonArtifacts(job.runtimeProfileDir);
+    // No copy begins once a shutdown has, and the shutdown's cleanup waits for one that already had.
+    assertNotShuttingDown();
+    profileCopy = copySeedProfile(seedDir, job.runtimeProfileDir, job.config.browser.cloneStrategy);
+    await profileCopy;
   }, 10 * 60 * 1000);
 
   return seedGeneration;
@@ -375,6 +388,7 @@ async function cleanupRuntime(job) {
       }
     }
     if (browserClosed && !usesSharedBrowser(job.config)) {
+      await profileCopy?.catch(() => undefined);
       try {
         assertSafeRuntimeProfilePath(job.runtimeProfileDir, "runtime profile", job.config);
         await rm(job.runtimeProfileDir, { recursive: true, force: true });
@@ -683,6 +697,7 @@ async function keepJobTabLive(job, targetId) {
 
 async function launchBrowser(job, url) {
   await closeBrowser(job);
+  assertNotShuttingDown();
   if (job.config.browser.chatGptManagedProfileDir) job = await attachManagedBrowser(job);
   if (sharedBrowserEndpoint(job)) {
     browserStarted = true;
@@ -708,6 +723,8 @@ async function launchBrowser(job, url) {
   if (!executablePath) throw new Error("Oracle requires browser.executablePath when launching isolated browser runtimes without owning the global agent-browser daemon.");
   const args = chromeLaunchArgs(job, url);
   await log(`Launching isolated Chrome directly for agent-browser attach: ${JSON.stringify([executablePath, ...args])}`);
+  // A shutdown closes the browser it finds; one started after that would outlive this worker.
+  assertNotShuttingDown();
   browserProcessError = undefined;
   browserProcess = spawn(executablePath, args, {
     env: sweetCookieSafeStoragePasswordScrubbedEnv(),
@@ -741,7 +758,7 @@ function browserRunner(job) {
 }
 
 async function agentBrowser(job, ...args) {
-  if (shuttingDown) throw new Error("Oracle worker is shutting down.");
+  assertNotShuttingDown();
   let options;
   const maybeOptions = args.at(-1);
   if (
@@ -2659,7 +2676,8 @@ function withCleanupOutcome(job, warnings) {
  * @param {string[]} warnings
  */
 async function recordShutdown(warnings) {
-  await mutateJob((job) => {
+  // Not mutateJob, which leaves a cancelled job as it is: this worker's cleanup is news to a session that cancelled without it.
+  await mutateAnyJob(jobId, (job) => {
     const at = new Date().toISOString();
     const reason = job.cancelReason ?? "Cancelled by user";
     const ended = !job.cancelRequestedAt ? job : transitionOracleJobPhase(job, "cancelled", {
@@ -2943,8 +2961,11 @@ async function runRecollection() {
       shuttingDown = true;
       void (async () => {
         await log(`Received ${signal} during recollection, cleaning up oracle runtime`).catch(() => undefined);
-        const warnings = await cleanupRuntime(currentJob).catch((error) => [`Runtime cleanup failed on ${signal}: ${error instanceof Error ? error.message : String(error)}`]);
-        await finalizeRecollection(warnings).catch(() => undefined);
+        // As in installSignalHandlers, a cleanup that this exit cuts short stays open for a later one.
+        if (!cleaningUpRuntime) {
+          const warnings = await cleanupRuntime(currentJob).catch((error) => [`Runtime cleanup failed on ${signal}: ${error instanceof Error ? error.message : String(error)}`]);
+          await finalizeRecollection(warnings).catch(() => undefined);
+        }
         process.exit(0);
       })();
     };

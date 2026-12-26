@@ -7,6 +7,7 @@
 import { createCipheriv, createHash, pbkdf2Sync, randomBytes, randomUUID } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { once } from "node:events";
+import { existsSync, writeFileSync } from "node:fs";
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { hostname, tmpdir } from "node:os";
@@ -1799,6 +1800,7 @@ async function testOracleToolResultsExposeStructuredJobDetails(config: OracleCon
   const ctx = createExtensionCtx({ getSessionFile: () => sessionFile } as import("@earendil-works/pi-coding-agent").ExtensionContext["sessionManager"], createUiStub());
   let blockingId: string | undefined;
   let queuedId: string | undefined;
+  let promotedId: string | undefined;
 
   try {
     process.env.PI_CODING_AGENT_DIR = agentDir;
@@ -1861,6 +1863,23 @@ async function testOracleToolResultsExposeStructuredJobDetails(config: OracleCon
     const cancelOutput = asRecord(cancelResult.structuredContent);
     assert(Check(cancelTool.outputSchema as TSchema, cancelOutput) && cancelOutput?.jobId === queuedId
       && cancelOutput.status === "cancelled" && cancelOutput.cancelled === true, "cancel should return a conforming receipt for the cancelled job");
+
+    // Another session starts the queued job before this call has shown its answer, and showing it fails.
+    const ui = createUiStub();
+    ui.setStatus = () => {
+      const queuedJob = listOracleJobDirs().map(readJob).find((job) => job?.status === "queued");
+      if (!queuedJob) return;
+      promotedId = queuedJob.id;
+      writeFileSync(join(getJobDir(promotedId), "job.json"), JSON.stringify({ ...queuedJob, status: "waiting", phase: "cloning_runtime", submittedAt: queuedJob.createdAt, workerPid: process.pid }), { mode: 0o600 });
+      throw new Error("the footer is gone");
+    };
+    const interrupted = await submitTool.execute!("oracle-submit-promoted-test", { prompt: "sanity", files: ["README.md"], preset: "instant" }, undefined, () => { },
+      createExtensionCtx({ getSessionFile: () => sessionFile } as import("@earendil-works/pi-coding-agent").ExtensionContext["sessionManager"], ui)) as { structuredContent?: unknown };
+    assert(promotedId, "the submission should have been queued and then promoted");
+    const promotedJob = readJob(promotedId);
+    assert(promotedJob?.status === "waiting", "a submission that fails after another session started its job should leave the job running");
+    assert(existsSync(promotedJob.archivePath), "a submission that fails after another session started its job should leave the archive to the worker");
+    assert(asRecord(interrupted.structuredContent)?.jobId === promotedId, "a submission whose job is running should still answer with that job");
   } finally {
     if (blockingId) {
       const blockingJob = readJob(blockingId);
@@ -1868,6 +1887,7 @@ async function testOracleToolResultsExposeStructuredJobDetails(config: OracleCon
       await cleanupJob(blockingId);
     }
     if (queuedId) await cleanupJob(queuedId);
+    if (promotedId) await cleanupJob(promotedId);
     if (originalAgentDir === undefined) delete process.env.PI_CODING_AGENT_DIR;
     else process.env.PI_CODING_AGENT_DIR = originalAgentDir;
     await rm(fixtureDir, { recursive: true, force: true });

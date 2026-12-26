@@ -1152,10 +1152,10 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
         let job: OracleJob | undefined;
         let archive: ArchiveCreationResult | undefined;
         let queued = false;
-        let queuedSubmissionDurable = false;
         let runtimeLeaseAcquired = false;
         let conversationLeaseAcquired = false;
-        let workerSpawned = false;
+        /** Set once the job no longer depends on this call: it is queued, or its worker has started. */
+        let handedOver = false;
 
         try {
           stage = "archiving";
@@ -1245,7 +1245,7 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               }));
               throwIfSubmitAborted(signal, stage, job.id);
               if (queued) {
-                queuedSubmissionDurable = true;
+                handedOver = true;
                 return;
               }
             } catch (error) {
@@ -1254,9 +1254,8 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
               job = await settleFailedSubmission(created, effective);
               throw effective;
             }
-            // Once its worker has started, the job is the worker's: it records itself, and nothing here can fail the job any more.
             await spawnDetachedNodeProcess(workerPath, [job.id]);
-            workerSpawned = true;
+            handedOver = true;
           }, { signal });
           if (!job || !archive) throw new Error(`Oracle submission ${jobId} did not persist job metadata durably`);
           if (ctx.hasUI) refreshOracleStatus(ctx);
@@ -1266,13 +1265,11 @@ export function registerOracleTools(pi: ExtensionAPI, workerPath: string, authWo
           // or queued commit must not recategorize the outcome.
           const effective = job ? error : classifySubmitFailure(error, signal, stage);
           let latest = job ? readJob(job.id) : undefined;
-          if (latest?.status === "queued" && queuedSubmissionDurable) {
+          if (handedOver && job) {
+            // By now a worker may run the job, whoever started it, so nothing here may fail it or clean up after it.
+            latest ??= job;
             if (ctx.hasUI) refreshOracleStatus(ctx);
-            return buildOracleSubmitResult(latest, archive, true);
-          }
-          if (workerSpawned && job) {
-            if (ctx.hasUI) refreshOracleStatus(ctx);
-            return buildOracleSubmitResult(latest ?? job, archive, false);
+            return buildOracleSubmitResult(latest, archive, latest.status === "queued");
           }
           if (job && (!latest || !isTerminalOracleJob(latest))) {
             latest = await settleFailedSubmission(latest ?? job, effective);

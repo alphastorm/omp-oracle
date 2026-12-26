@@ -285,7 +285,7 @@ async function scan(
     projectId,
     sessionId,
     processPid: process.pid,
-    pidView: readPidView(),
+    pidView: readPidView() ?? "unreadable",
     updatedAt: new Date().toISOString(),
   }).catch(() => undefined);
   if (await releaseWakeupLeaseIfInactive(wakeupTargetLeaseKey, lifecycle)) return;

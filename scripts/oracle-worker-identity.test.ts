@@ -16,6 +16,9 @@ await mkdir(join(root, "jobs"), { mode: 0o700 });
 await mkdir(seedProfileDir, { recursive: true, mode: 0o700 });
 await writeFile(join(seedProfileDir, ".oracle-seed-generation"), "fixture\n", { mode: 0o600 });
 const driver = join(root, "agent-browser");
+// Stands in for the browser, so that a worker which goes too far starts nothing real.
+const chrome = join(root, "chrome");
+await writeFile(chrome, "#!/bin/sh\nexec sleep 60\n", { mode: 0o700 });
 Object.assign(process.env, {
   PI_ORACLE_JOBS_DIR: join(root, "jobs"),
   PI_ORACLE_STATE_DIR: join(root, "state"),
@@ -38,7 +41,7 @@ const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).
 const elsewhere = { workerPid: NO_SUCH_PID, workerPidView: { id: "linux:another-boot:pid:[4026532201]", pid: NO_SUCH_PID } };
 
 async function createActiveJob(t: test.TestContext, patch: Partial<OracleJob>) {
-  const id = await createJobForTest(DEFAULT_CONFIG, root, join(root, "session.jsonl"));
+  const id = await createJobForTest({ ...DEFAULT_CONFIG, browser: { ...DEFAULT_CONFIG.browser, executablePath: chrome } }, root, join(root, "session.jsonl"));
   t.after(() => rm(getJobDir(id), { recursive: true, force: true }));
   const job = await updateJob(id, (current) => ({ ...current, ...patch }));
   await acquireRuntimeLease(DEFAULT_CONFIG, { jobId: id, runtimeId: job.runtimeId, runtimeSessionName: job.runtimeSessionName, runtimeProfileDir: job.runtimeProfileDir,
@@ -108,6 +111,22 @@ test("a cancellation its worker ignored is retried, even while the worker still 
   await exited;
 });
 
+test("a job whose worker cannot be stopped is left alone until it is cancelled", { skip: process.platform === "win32" }, async (t) => {
+  const { job, holdsLease } = await createActiveJob(t, {});
+  const worker = spawn(process.execPath, workerStandInArgs(job.id), { stdio: "ignore" });
+  t.after(() => { worker.kill("SIGKILL"); });
+  await withSignalsRefused(worker.pid!, async () => {
+    for (const cancelRequestedAt of [undefined, minutesAgo(5)]) {
+      await updateJob(job.id, (current) => ({ ...current, workerPid: worker.pid, heartbeatAt: minutesAgo(5), cancelRequestedAt }));
+      await reconcileStaleOracleJobs();
+      assert.equal(readJob(job.id)?.status, "submitted", "a session that cannot stop the worker must not end its job");
+      assert.ok(holdsLease());
+    }
+    assert.equal((await cancelOracleJob(job.id)).status, "cancelled", "cancelling releases the job of a worker that has been silent for long enough");
+    assert.ok(!holdsLease());
+  });
+});
+
 test("the real worker", { skip: process.platform === "win32" }, async (t) => {
   await t.test("does not start a job that ended or was cancelled before it got there", async (t) => {
     const calls = join(root, "unwanted-calls.log");
@@ -152,11 +171,26 @@ test("the real worker", { skip: process.platform === "win32" }, async (t) => {
   }
 
   await t.test("is cancelled through its job record when it cannot be signalled", async (t) => {
+    // A signed-in profile has thousands of files. Removing its copy takes long enough for a browser to start in the meantime.
+    const cache = join(seedProfileDir, "Cache");
+    await mkdir(cache);
+    t.after(() => rm(cache, { recursive: true, force: true }));
+    await Promise.all(Array.from({ length: 3_000 }, (_, index) => writeFile(join(cache, String(index)), "")));
     const { job, pid, exited } = await startHeldWorker(t, "0.45.0");
     const cancelled = await withSignalsRefused(pid, () => cancelOracleJob(job.id, "Changed my mind"));
     assert.deepEqual([cancelled.status, cancelled.error, cancelled.cleanupPending], ["cancelled", "Changed my mind", false]);
-    assert.ok(!existsSync(job.archivePath), "a cancelled job's unsent archive must be removed");
     assert.deepEqual(await exited, [0, null]);
+    assert.ok(!existsSync(job.archivePath), "a cancelled job's unsent archive must be removed");
+    assert.doesNotMatch(await readFile(job.workerLogPath, "utf8"), /Launching isolated Chrome/, "a worker that has been told to stop must not start a browser");
+    assert.ok(!existsSync(job.runtimeProfileDir), "a cancelled job must not leave a copy of the signed-in profile behind");
+  });
+
+  await t.test("records its cleanup for a session that cancelled the job without one", async (t) => {
+    const { job, exited } = await startHeldWorker(t, "0.45.0");
+    // What a cancelling session leaves behind when it ends between its verdict and its own cleanup.
+    await updateJob(job.id, (current) => transitionOracleJobPhase(current, "cancelled", { source: "oracle:cancel", patch: { cleanupPending: true } }));
+    await exited;
+    assert.deepEqual([readJob(job.id)?.status, readJob(job.id)?.cleanupPending], ["cancelled", false]);
   });
 
   await t.test("keeps the result of a job that ended just before it saw the cancellation, and records its cleanup", async (t) => {

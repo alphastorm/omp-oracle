@@ -699,7 +699,7 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
     Object.assign(fakeProcess, { pid: process.pid, argv: ['node', 'worker', 'fixture', '--recollect'], exitCode: 0 });
     let exited;
     const exit = new Promise(resolve => { exited = resolve; });
-    let signalled = false, outcomeSaved = false, api;
+    let signalled = false, outcomeSaved = false, cleaning = false, api;
     const signal = () => { if (!signalled) { signalled = true; fakeProcess.emit('SIGTERM'); } };
     fakeProcess.exit = () => exited();
     const escape = text => String(text).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('"', '&quot;');
@@ -779,7 +779,13 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
       assertAgentBrowserVersionSupported: async () => {}, assertManagedBrowserUnchanged: async () => {},
       tryAcquireRuntimeLeaseForJob: async () => { events.calls.push('runtime-lease'); return true; },
       tryAcquireConversationLeaseForJob: async () => { events.calls.push('conversation-lease'); return true; }, releaseLease: async () => {},
-      launchBrowser: async () => { events.calls.push('launch'); }, closeBrowser: async () => {}, cleanupRuntime: async () => [],
+      launchBrowser: async () => { events.calls.push('launch'); }, closeBrowser: async () => {},
+      cleanupRuntime: async () => {
+        if (cleaning || options.signalAt !== 'cleanup') return [];
+        // The signal arrives while the browser is being closed, and the process ends before that is done.
+        cleaning = true; api.beginCleanup(); signal();
+        await exit; throw new Error('Fixture process ended');
+      },
       withHeartbeatWhile: async task => task(), heartbeat: async () => {}, log: async message => { events.logs.push(message); }, sleep: async ms => { now += ms; },
       evalPage: async (_job, expression) => {
         evaluations++;
@@ -825,11 +831,11 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
       'collectArtifactCandidates', 'returnToOwnConversation', 'noteOwnConversation', 'readJobUnlocked', 'readJob',
       'writeJobUnlocked', 'mutateJob', 'OracleWorkerError', 'isGrokJob', 'providerForJob'];
     deps.events = events;
-    api = new Function(...Object.keys(deps), `let currentJob, shuttingDown=false, conversationLeftEpisode=false, managedBrowserChangedError;
+    api = new Function(...Object.keys(deps), `let currentJob, shuttingDown=false, cleaningUpRuntime=false, conversationLeftEpisode=false, managedBrowserChangedError;
       ${declarations(names)}
       const collect = collectBoundResult;
       collectBoundResult = async (...args) => { const result = await collect(...args); events.returns.push(structuredClone(result)); return result; };
-      return { run, runRecollection, collectBoundResult, state:()=>currentJob };`)(...Object.values(deps));
+      return { run, runRecollection, collectBoundResult, state:()=>currentJob, beginCleanup:()=>{ cleaningUpRuntime=true; } };`)(...Object.values(deps));
     return { initial, initialFiles, page, events, source, render, signal, admission: life.timedOutRecollectionBinding,
       read: async () => JSON.parse(await readFile(jobPath, 'utf8')),
       run: async () => {
@@ -951,6 +957,12 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
   add('shutdown-after-callback-is-publication-limit', async change => {
     const f = await fixture({ signalAt: 'after-callback' }, candidateRoot, change);
     const result = await f.run(); assert.equal(result.job.status, 'complete'); assert(result.job.recollectionCompletionVerifiedAt);
+  });
+  add('shutdown-during-cleanup-leaves-it-open', async change => {
+    const f = await fixture({ signalAt: 'cleanup' }, candidateRoot, change);
+    const { job } = await f.run();
+    assert.equal(job.cleanupPending, true, 'A cleanup cut short must be left for a later session');
+    assert(job.recollectionPriorWorker, 'The record must keep naming the recollection until its cleanup is done');
   });
   add('completed-recollection-never-initializes-proof', async change => {
     for (const proof of [undefined, at]) {
@@ -1155,6 +1167,7 @@ async function recollectionCases({ root, origin, pages, evaluate, navigate }) {
       ['wait shutdown check', 'shutdown-before-callback-prevents-proof', removeLine('if (recollectionBinding && shuttingDown)')],
       ['pre-commit shutdown check', 'shutdown-before-callback-prevents-proof', removeLine('if (timedOutChat && shuttingDown) return;')],
       ['callback shutdown check', 'shutdown-before-callback-prevents-proof', once('timedOutChat && shuttingDown ? job : transitionOracleJobPhase', 'transitionOracleJobPhase')],
+      ['interrupted cleanup check', 'shutdown-during-cleanup-leaves-it-open', once('if (!cleaningUpRuntime) {\n          const warnings', 'if (true) {\n          const warnings')],
       ['Retry activation', 'recollection-never-sends-or-retries', once('if (!recollectionBinding && !retriedAfterFailure)', 'if (!retriedAfterFailure)')],
       ['Research refusal', 'unsupported-timeouts-are-mutation-free', Object.assign(text => text, { lifecycle: removeLine('if (job.selection?.tool === "deep_research")') })],
       ['Grok refusal', 'unsupported-timeouts-are-mutation-free', Object.assign(text => text, { lifecycle: removeLine('if (job.error === "Timed out waiting for Grok response completion"') })],
