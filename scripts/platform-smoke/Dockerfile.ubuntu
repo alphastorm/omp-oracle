@@ -1,8 +1,9 @@
 FROM cimg/node:24.22
 
 USER root
+# Crabbox runs apt at every container start unless sshd, git, rsync, curl, sudo and python3 are present.
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends zstd rsync \
+  && apt-get install -y --no-install-recommends zstd rsync openssh-server \
   && rm -rf /var/lib/apt/lists/*
 RUN npm install -g --ignore-scripts agent-browser@0.45.0 \
   && agent-browser --version
