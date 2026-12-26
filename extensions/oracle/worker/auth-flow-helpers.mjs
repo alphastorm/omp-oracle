@@ -5,6 +5,7 @@
 // Invariants/Assumptions: Inputs are already captured snapshots/probe results from the live browser session; outputs are deterministic and side-effect free.
 
 import { detectProviderSignals } from "./provider-page-signals.mjs";
+import { isConversationPathUrl } from "./chatgpt-flow-helpers.mjs";
 import { snapshotHasUsableComposerControls } from "./chatgpt-ui-helpers.mjs";
 
 /** @typedef {import("./auth-flow-helpers.d.mts").OracleAuthLoginProbe} OracleAuthLoginProbe */
@@ -187,7 +188,9 @@ export function buildAccountChooserCandidateLabels(name) {
 export function classifyChatAuthPage(args) {
   const detected = detectProviderSignals(args);
   const onAllowedOrigin = args.allowedOrigins.some((origin) => args.url.startsWith(origin));
-  const hasUsableComposer = snapshotHasUsableComposerControls(args.snapshot);
+  // On the start page, this composer belongs to a separate surface with other models and tools.
+  const onWorkSurface = args.snapshot.includes('textbox "Work with ChatGPT"') && !isConversationPathUrl(args.url);
+  const hasUsableComposer = !onWorkSurface && snapshotHasUsableComposerControls(args.snapshot);
 
   if (detected.challenge) {
     if (detected.challenge === "settling") {
