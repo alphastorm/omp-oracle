@@ -10,6 +10,7 @@ history is kept below the divider.
 
 - a job whose model works in steps saves its answer. ChatGPT's new progress messages counted as replies of their own, so the job ended as `complete_with_artifact_errors` without a response until it was recollected
 - follow-ups work in a chat in which the model has used tools. ChatGPT names the composer `Work with ChatGPT` there, and the follow-up timed out before it sent anything
+- an answer with files is saved whole. ChatGPT hides a chat for a moment after loading it and fills in the text last; an answer read in that moment was saved without its text and reported as complete
 
 ## 0.4.20 - 2026-12-25
 
