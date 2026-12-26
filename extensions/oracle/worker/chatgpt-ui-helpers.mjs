@@ -618,11 +618,6 @@ export function parseDeepResearchWidgetText(text) {
   return { completed: true, report };
 }
 
-// Current ChatGPT renders the thinking-effort tiers as a discrete slider inside the
-// "Thinking effort" menu. Only the current stop is rendered; its live description reads
-// "<Label>, <n> of <count>." and the stops step with ArrowLeft/ArrowRight.
-export const POWER_SLIDER_TIER_LABELS = Object.freeze(["Instant", "Medium", "High", "Extra High", "Pro"]);
-
 /**
  * Merge only UI-control facts already read by the worker, never requested settings or page text.
  * Unknown labels remain unclassified; a verified research tool takes precedence over the picker.
@@ -651,7 +646,8 @@ export function mergeObservedSelection(previous, observation) {
   if (next.deepResearchVerified || next.deepResearchIframeTitle) next.product = "deep_research";
   else if (/\bPro\b/i.test(label)) next.product = "pro";
   else if (/\bInstant\b/i.test(label)) next.product = "instant";
-  else if (/\bThinking\b/i.test(label) || /^(?:Medium|High|Extra High)$/i.test(label)) next.product = "thinking";
+  // The composer can name the model as well (seen 2026-12-25), as in "6.2 Sol Medium".
+  else if (/\bThinking\b/i.test(label) || /(?:^|\s)(?:Light|Medium|High)$/i.test(label)) next.product = "thinking";
   else if (label || observation.modelLabel === null || observation.effortLabel === null) delete next.product;
   return next;
 }
@@ -662,19 +658,6 @@ export function mergeObservedSelection(previous, observation) {
  */
 export function snapshotHasPowerSliderMenu(snapshot) {
   return hasCurrentPowerEffortMenu(parseSnapshotEntries(snapshot));
-}
-
-/**
- * Whether the thinking-effort picker closed on the requested stop. Stepping down to Instant from a
- * thinking tier can close the whole picker (observed 2026-09-21 right after `thinking_heavy`): the
- * Power slider unmounts mid-stepping and the composer pill already reads the target, which the
- * driver must accept as "set", not as a lost control.
- * @param {string} snapshot
- * @param {OracleUiSelection} selection
- * @returns {boolean}
- */
-export function powerSliderClosedIntoSelection(snapshot, selection) {
-  return !snapshotHasPowerSliderMenu(snapshot) && snapshotHasClosedCompactSelection(snapshot, selection);
 }
 
 /**
@@ -691,30 +674,27 @@ export function parsePowerSliderDescription(description) {
 }
 
 /**
- * The slider stop that satisfies a selection, mirroring compactSelectionMatchesRequested:
- * Pro has one undifferentiated stop, and light thinking shares Medium with standard.
+ * Where to move ChatGPT's power slider: to the stop that satisfies a selection or, while that is not known, to the next
+ * stop to read. Undefined when the slider has no such stop.
+ *
+ * The slider renders only its current stop, as "<Effort>, <n> of <count>.". A stop is a model with an effort, ordered by
+ * power, so an effort can occur twice: on 2026-12-25 the stops were Instant, Medium and High on one model, then Light,
+ * Medium and Pro on a stronger one. An effort therefore counts from the left, which gives a preset the same stop wherever
+ * the slider was left. Light thinking shares Medium with standard. On a slider without Extra High, heavy thinking takes
+ * the strongest stop below Pro.
  * @param {OracleUiSelection} selection
- * @returns {string}
+ * @param {(string | undefined)[]} labels the effort at each stop, undefined until it has been read
+ * @returns {number | undefined} a position, counted from 1 as the slider does
  */
-export function powerSliderTargetLabel(selection) {
-  if (selection.modelFamily === "instant") return "Instant";
-  if (selection.modelFamily === "pro") return "Pro";
+export function powerSliderGoal(selection, labels) {
+  if (selection.modelFamily === "instant") return (labels[0] ?? "Instant") === "Instant" ? 1 : undefined;
+  if (selection.modelFamily === "pro") return (labels.at(-1) ?? "Pro") === "Pro" ? labels.length : undefined;
   const effort = selection.effort || "standard";
-  if (effort === "extended") return "High";
-  if (effort === "heavy") return "Extra High";
-  return "Medium";
-}
-
-/**
- * @param {string} currentLabel
- * @param {string} targetLabel
- * @returns {"ArrowLeft" | "ArrowRight" | undefined}
- */
-export function powerSliderStepKey(currentLabel, targetLabel) {
-  const current = POWER_SLIDER_TIER_LABELS.indexOf(normalizeText(currentLabel));
-  const target = POWER_SLIDER_TIER_LABELS.indexOf(normalizeText(targetLabel));
-  if (current < 0 || target < 0 || current === target) return undefined;
-  return target > current ? "ArrowRight" : "ArrowLeft";
+  const wanted = effort === "extended" ? "High" : effort === "heavy" ? "Extra High" : "Medium";
+  // The first stop is Instant, so it need not be read.
+  const index = labels.findIndex((label, position) => position > 0 && (label ?? wanted) === wanted);
+  if (index > 0) return index + 1;
+  return effort === "heavy" && labels.at(-1) === "Pro" ? labels.length - 1 : undefined;
 }
 
 /**
