@@ -4,6 +4,12 @@ Versions from `0.1.0` are `omp-oracle` releases; the numbering restarts for the 
 identity and does not continue upstream `pi-oracle`'s `0.7.x` line. The inherited upstream
 history is kept below the divider.
 
+## Unreleased
+
+### Added
+
+- install from the Oh My Pi marketplace: `omp plugin marketplace add alphastorm/omp-oracle`, then `omp plugin install omp-oracle@omp-oracle`. It installs the latest release from its Git tag and needs Oh My Pi `19.4.2` or newer
+
 ## 0.4.21 - 2026-12-25
 
 ### Fixed

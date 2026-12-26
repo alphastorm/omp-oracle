@@ -820,7 +820,7 @@ Runtime variable names retain upstream's `PI_ORACLE_` prefix for compatibility. 
 
 ## Switch install source
 
-Switch between the published npm package, GitHub `main`, and a linked local checkout without leaving duplicate command registrations.
+Switch between the published npm package, the Oh My Pi marketplace, GitHub `main`, and a linked local checkout without leaving duplicate command registrations.
 
 If upstream `pi-oracle` is installed, remove it first on Oh My Pi (`omp`) or `pi` so `/oracle` and the `oracle_*` tools register once:
 
@@ -841,6 +841,26 @@ pi remove npm:pi-oracle
    pi install npm:omp-oracle
    ```
    Restart or reload the host session to load the registry release.
+
+### Oh My Pi marketplace
+
+This repository is also an Oh My Pi marketplace with one entry: the latest release, installed from its Git tag. It needs Oh My Pi `19.4.2` or newer, because earlier versions leave out the plugin's dependencies. `omp install omp-oracle` installs the same release faster; use the marketplace if you manage your plugins there.
+
+1. Remove an npm or linked copy first. Oh My Pi refuses a second package named `omp-oracle`:
+   ```bash
+   omp plugin uninstall omp-oracle
+   ```
+2. Add the marketplace and install from it, then restart the session:
+   ```bash
+   omp plugin marketplace add alphastorm/omp-oracle
+   omp plugin install omp-oracle@omp-oracle
+   ```
+3. To move to a later release, refresh the catalog and upgrade:
+   ```bash
+   omp plugin marketplace update omp-oracle
+   omp plugin upgrade omp-oracle@omp-oracle
+   ```
+   Then restart every open session. The upgrade deletes the previous version's files, so a session started before it reports [`session_outdated`](#error-codes) when it starts a job.
 
 ### Track `main` from GitHub
 

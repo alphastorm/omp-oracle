@@ -72,6 +72,7 @@ Dated records:
 | `assets/` | Brand mark, favicon, and banner and social-preview HTML sources and PNG renders ([Branding](docs/BRANDING.md)) |
 | `docs/` | [Documentation index](docs/README.md) and the operator, security, compatibility, architecture, testing, smoke, release, upstream, and branding guides |
 | `.github/workflows/` | Hosted local-gate CI (`ci.yml`), tag-driven trusted npm publishing (`release.yml`), and GitHub Pages deployment (`pages.yml`) |
+| `.omp-plugin/marketplace.json` | Oh My Pi marketplace catalog; its one entry installs the newest released tag |
 
 ## Naming and identifiers
 

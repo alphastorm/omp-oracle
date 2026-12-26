@@ -1,0 +1,17 @@
+{
+  "name": "omp-oracle",
+  "owner": { "name": "alphastorm" },
+  "metadata": { "description": "OMP Oracle, the ChatGPT and Grok web oracle for Oh My Pi" },
+  "plugins": [
+    {
+      "name": "omp-oracle",
+      "description": "Send a question and project files to ChatGPT or Grok on the web; the answer wakes your session when it is ready.",
+      "version": "0.4.21",
+      "source": { "source": "github", "repo": "alphastorm/omp-oracle", "ref": "v0.4.21" },
+      "homepage": "https://alphastorm.github.io/omp-oracle/",
+      "repository": "https://github.com/alphastorm/omp-oracle",
+      "license": "MIT",
+      "category": "development"
+    }
+  ]
+}

@@ -24,7 +24,11 @@ Before you start, confirm three things: `main` is clean; your ChatGPT relay or m
 3. **Run the release gate.** Run `pnpm run release:check` and confirm all four stages pass. Review the suite summaries under `.artifacts/platform-smoke/` ([Release gate](#release-gate), [Artifacts and secret scan](PLATFORM_SMOKE.md#artifacts-and-secret-scan)).
 4. **Tag.** Push the tag `vX.Y.Z` on that commit. `.github/workflows/release.yml` repeats the local gate and publishes the packed tarball to npm ([Publishing](#publishing)).
 5. **Check the registry.** Confirm that the registry's `dist.shasum` equals the shasum the workflow's `verify` job printed when it packed the tarball, and that `npm audit signatures` in a clean install reports a verified attestation.
-6. **Record the release.** Add `#### X.Y.Z (YYYY-MM-DD, <commit>)` above the previous entry under [Fork evidence (omp-oracle)](#fork-evidence-omp-oracle). Update the host versions the release was exercised on in [Hosts](COMPATIBILITY.md#hosts) and the `#status` facts in `site/index.html`. Run `pnpm run verify:oracle`, then commit to `main` as `docs(release): record the X.Y.Z evidence and publish receipts`.
+6. **Record the release.** Add `#### X.Y.Z (YYYY-MM-DD, <commit>)` above the previous entry under [Fork evidence (omp-oracle)](#fork-evidence-omp-oracle). Update the host versions the release was exercised on in [Hosts](COMPATIBILITY.md#hosts), the `#status` facts in `site/index.html`, and `version` and `ref` in `.omp-plugin/marketplace.json`. Run `pnpm run verify:oracle`, then commit to `main` as `docs(release): record the X.Y.Z evidence and publish receipts`.
+7. **Check the marketplace.** That commit is what offers the release in the [Oh My Pi marketplace](OPERATIONS.md#oh-my-pi-marketplace). Install it from the public catalog into a throwaway home and confirm the version:
+   ```bash
+   (export HOME="$(mktemp -d)"; omp plugin marketplace add alphastorm/omp-oracle && omp plugin install omp-oracle@omp-oracle && omp plugin list)
+   ```
 
 The two release commits go to `main` directly. The `main` ruleset requires the `local-gate` check for everyone except repository admins, so the maintainer who releases needs admin access ([Publishing](#publishing)).
 
