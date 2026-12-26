@@ -2645,24 +2645,31 @@ async function claimJob() {
   return claimed;
 }
 
-/** The cancelling session may be unable to see this process exit, so the worker records the outcome itself. @param {string[]} warnings */
-async function recordCancellation(warnings) {
+/** @param {string[]} warnings what this worker's cleanup of an ended job left behind */
+function withCleanupOutcome(job, warnings) {
   const at = new Date().toISOString();
+  return warnings.length > 0
+    ? applyOracleJobCleanupWarnings(job, warnings, { at, source: "oracle:worker", message: `Runtime cleanup completed with ${warnings.length} warning(s).` })
+    : clearOracleJobCleanupState(job, { at, source: "oracle:worker", message: "Runtime cleanup finished without warnings." });
+}
+
+/**
+ * The cancelling session may be unable to see this process exit, so the worker records the outcome itself. A job that ended on
+ * its own as the cancellation arrived keeps its result; one that was only signalled is left to whoever sent the signal.
+ * @param {string[]} warnings
+ */
+async function recordShutdown(warnings) {
   await mutateJob((job) => {
-    if (!job.cancelRequestedAt) return job;
+    const at = new Date().toISOString();
     const reason = job.cancelReason ?? "Cancelled by user";
-    const cancelled = transitionOracleJobPhase(job, "cancelled", {
+    const ended = !job.cancelRequestedAt ? job : transitionOracleJobPhase(job, "cancelled", {
       at,
       source: "oracle:worker",
       message: `Job cancelled: ${reason}`,
       clearNotificationClaim: true,
-      patch: { heartbeatAt: at, cleanupPending: false, error: reason },
+      patch: { heartbeatAt: at, error: reason },
     });
-    return warnings.length === 0 ? cancelled : applyOracleJobCleanupWarnings(cancelled, warnings, {
-      at,
-      source: "oracle:worker",
-      message: `Runtime cleanup completed with ${warnings.length} warning(s) after cancellation.`,
-    });
+    return TERMINAL_ORACLE_JOB_STATUSES.includes(ended.status) ? withCleanupOutcome(ended, warnings) : job;
   });
 }
 
@@ -2673,7 +2680,9 @@ function installSignalHandlers() {
     void (async () => {
       try {
         await log(`Received ${cause}, cleaning up oracle runtime`);
-        await recordCancellation(await cleanupRuntime(await readJob().catch(() => currentJob)));
+        const job = await readJob().catch(() => currentJob);
+        // Exiting cuts short a cleanup the main flow has begun, so its outcome stays open for a later one.
+        if (!cleaningUpRuntime) await recordShutdown(await cleanupRuntime(job));
       } finally {
         process.exit(0);
       }
@@ -2850,20 +2859,7 @@ async function run() {
       cleanupWarnings = [`Runtime cleanup failed before queued promotion: ${error instanceof Error ? error.message : String(error)}`];
       await log(cleanupWarnings[0]).catch(() => undefined);
     }
-    if (currentJob?.id) {
-      const cleanupAt = new Date().toISOString();
-      await mutateJob((job) => cleanupWarnings.length > 0
-        ? applyOracleJobCleanupWarnings(job, cleanupWarnings, {
-          at: cleanupAt,
-          source: "oracle:worker",
-          message: `Runtime cleanup completed with ${cleanupWarnings.length} warning(s).`,
-        })
-        : clearOracleJobCleanupState(job, {
-          at: cleanupAt,
-          source: "oracle:worker",
-          message: "Runtime cleanup finished without warnings.",
-        })).catch(() => undefined);
-    }
+    if (currentJob?.id) await mutateJob((job) => withCleanupOutcome(job, cleanupWarnings)).catch(() => undefined);
     if (cleanupWarnings.length === 0) {
       await promoteQueuedJobsAfterCleanup().catch(() => undefined);
     } else {

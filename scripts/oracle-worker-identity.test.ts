@@ -139,19 +139,41 @@ test("the real worker", { skip: process.platform === "win32" }, async (t) => {
     assert.deepEqual([recorded.workerPid, recorded.workerPidView?.pid, recorded.phase], [worker.pid, worker.pid, "cloning_runtime"], worker.stderr);
   });
 
-  await t.test("stops and records the outcome when its job record asks it to, without a signal", async (t) => {
+  /** Starts a worker that the driver, slow to answer, holds between two of its writes to the job. */
+  async function startHeldWorker(t: test.TestContext, driverVersion: string) {
     const { job } = await createActiveJob(t, {});
-    const probed = join(root, "driver-probed");
-    // Answers slowly enough for the cancellation to land between two of the worker's writes.
-    await writeFile(driver, `#!/bin/sh\nif [ "$1" = --version ]; then touch '${probed}'; sleep 1; echo "agent-browser 0.45.0"; fi\nexit 0\n`, { mode: 0o700 });
+    const probed = join(root, `driver-probed-${job.id}`);
+    await writeFile(driver, `#!/bin/sh\nif [ "$1" = --version ]; then touch '${probed}'; sleep 1; echo "agent-browser ${driverVersion}"; fi\nexit 0\n`, { mode: 0o700 });
     const worker = spawn(process.execPath, [workerPath, job.id], { env: process.env, stdio: "ignore" });
     t.after(() => { worker.kill("SIGKILL"); });
     const exited = once(worker, "exit");
     assert.ok(await waitForPath(probed, 20_000));
-    await updateJob(job.id, (current) => ({ ...current, cancelRequestedAt: new Date().toISOString(), cancelReason: "Changed my mind" }));
-    assert.deepEqual(await exited, [0, null]);
-    const cancelled = readJob(job.id);
-    assert.deepEqual([cancelled?.status, cancelled?.error, cancelled?.cleanupPending], ["cancelled", "Changed my mind", false]);
+    return { job, pid: worker.pid!, exited };
+  }
+
+  await t.test("is cancelled through its job record when it cannot be signalled", async (t) => {
+    const { job, pid, exited } = await startHeldWorker(t, "0.45.0");
+    const cancelled = await withSignalsRefused(pid, () => cancelOracleJob(job.id, "Changed my mind"));
+    assert.deepEqual([cancelled.status, cancelled.error, cancelled.cleanupPending], ["cancelled", "Changed my mind", false]);
     assert.ok(!existsSync(job.archivePath), "a cancelled job's unsent archive must be removed");
+    assert.deepEqual(await exited, [0, null]);
+  });
+
+  await t.test("keeps the result of a job that ended just before it saw the cancellation, and records its cleanup", async (t) => {
+    const { job, pid, exited } = await startHeldWorker(t, "0.44.9");
+    await withSignalsRefused(pid, () => cancelOracleJob(job.id));
+    await exited;
+    const failed = readJob(job.id);
+    assert.deepEqual([failed?.status, failed?.errorCode, failed?.cleanupPending], ["failed", "agent_browser_unsupported", false]);
+  });
+
+  await t.test("records its own end when reconciliation stops it", async (t) => {
+    const { job, exited } = await startHeldWorker(t, "0.45.0");
+    await updateJob(job.id, (current) => ({ ...current, cancelRequestedAt: minutesAgo(1), cancelReason: "Changed my mind" }));
+    await reconcileStaleOracleJobs();
+    assert.deepEqual(await exited, [0, null], "it must not wait for the reconciling session until it is killed");
+    const cancelled = readJob(job.id);
+    assert.deepEqual([cancelled?.status, cancelled?.cleanupPending], ["cancelled", false]);
+    assert.equal(cancelled?.lifecycleEvents?.filter((event) => event.kind === "phase").at(-1)?.source, "oracle:worker");
   });
 });
