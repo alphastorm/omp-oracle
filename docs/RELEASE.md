@@ -113,6 +113,96 @@ Fork entries appear first, newest first, and each entry records what was observe
 
 Recorded by the fork under the `omp-oracle` name, on the maintainer's macOS workstation. Artifact run ids are stored under the gitignored `.artifacts/` root.
 
+#### 0.4.21 (2026-12-25, `be6cb3c`)
+
+Times below are UTC, on 2026-12-26.
+
+- Scope: four defects in real jobs on ChatGPT's changed page. 0.4.19 and 0.4.20 share the code
+  involved. The one-line prompts of the preset proof show none of them.
+  - [#90](https://github.com/alphastorm/omp-oracle/pull/90) `9ed4c9b`: the progress messages of a
+    model that works in steps no longer count as replies.
+  - [#91](https://github.com/alphastorm/omp-oracle/pull/91) `171f7bb`: follow-ups work in a chat
+    that has used tools, where ChatGPT names the composer `Work with ChatGPT`.
+  - [#92](https://github.com/alphastorm/omp-oracle/pull/92) `0cb00ed`: an answer that the page
+    still hides while it fills in is not saved.
+  - [#93](https://github.com/alphastorm/omp-oracle/pull/93) `79394b6`: a code block's frame is
+    recognized by its structure, and a diagram widget leaves its note.
+- Preconditions: the design proposal #17 was open and is not part of this release; no dependency
+  alert was open. Upstream `main` was still `83f555e`. No oracle worker, non-terminal job, or
+  Chrome on the managed profile was running.
+- Live evidence for each fix, through the normal worker on throwaway copies of the managed profile,
+  with `agent-browser` 0.45.0 on Oh My Pi 19.8.14:
+  - #90: the page of `3aaa4222` pro_standard showed three replies, and the job saved the last one.
+    `0f5b94a2` pro_standard 51.9 s, `b3d3cf54` thinking_extended 41.8 s, and `b996bf6e` instant
+    35.3 s completed as well.
+  - #91: before the fix, the follow-up `81e913c7` stopped after 121.8 s with `Timed out waiting for
+    the ChatGPT chat UI to become ready`; nothing was sent. With it, the follow-up `a640f4d3`
+    completed in 39.0 s at response index 1.
+  - #92: before the fix, `63a6968c` was saved as complete with only the name of its file link as
+    text. With it, `0fd27ebf` 34.6 s and `dffe6740` 44.1 s were saved whole with their files.
+  - #93: `5546c899` and `a6e21e7d` had lost fences and languages; `action: "recollect"` with the fix
+    restored them for Python, Bash, JSON, YAML, diff, HTML, and a block without a language.
+    `e86dda19`, one single `markdown` block, was saved verbatim (`exact_code`).
+  - Not affected: `e28fdf56`, an answer of 400 lines, and `18e69ccd`, two web citations.
+- Preset proof on `be6cb3c`, one runner invocation (8/8, 368 s), on a fresh throwaway copy. The
+  usual local proof model was not used; a hosted model drove the proof.
+  - Jobs, creation to completion: `d702b687` pro_standard 70.4 s, `55a24f56` pro_extended 34.9 s,
+    `e3a23783` thinking_light 35.5 s, `ad46eb5c` thinking_standard 35.7 s, `ce276460`
+    thinking_extended 38.1 s, `b46561b7` thinking_heavy 36.7 s, `365364e0` instant 40.6 s,
+    `ec02bfe2` instant_auto_switch 37.4 s.
+  - Stops as for 0.4.20. The first job started on Instant and met the usage notice. No job reopened
+    the picker or took a stale-stop or missing-turn reload.
+- Further jobs on `be6cb3c`, on the same copy:
+  - `cef8ff9e` pro_standard, working in steps, 55.8 s. Its follow-up `ca543632`, 72.4 s, returned a
+    CSV file and a Python block in the same conversation at response index 1.
+  - `60007982` deep_research, 95.7 s: report read from the widget frame, native export collected.
+- Gate on `be6cb3c`: `release:check` passed `verify:oracle` (189 helper tests, 4 site tests, 3
+  documentation tests, the three typechecks, sanity, `pack:check` with 96 files), the capture proof
+  (synthetic, zero sends), and the preset check, then failed in doctor.
+  - The Ubuntu container downloads an SSH server at every start, and on a connection of about
+    3 Mbit/s it was not up within doctor's three minutes. A second run of the platform stage failed
+    the same way.
+  - The image was rebuilt with `openssh-server`
+    ([#94](https://github.com/alphastorm/omp-oracle/pull/94) `6b489aa`, merged after the release).
+    `smoke:platform:all` then passed on the unchanged commit in 482 s.
+  - Crabbox macOS: platform-build 77.5 s, real-extension 76.7 s. Ubuntu: 470.1 s and 6.1 s.
+  - Run ids `run-1798262300403-6dpczi`, `run-1798262300781-5v9sax`, `run-1798262377909-bgpa2h`,
+    `run-1798262770898-s0pr6x`.
+- Hosted CI passed on `be6cb3c` (run
+  [51899126913](https://github.com/alphastorm/omp-oracle/actions/runs/51899126913)).
+- Release: `v0.4.21` at `be6cb3c` pushed. Release run
+  [51905185752](https://github.com/alphastorm/omp-oracle/actions/runs/51905185752): `verify`
+  05:49:29–05:50:54Z, `publish` 05:51:01–05:51:16Z.
+  - `verify` pack: shasum `9ac9379053aff99e8c1f041d40d27f6a329998a0`, integrity
+    `sha512-OeAacniVvS2GC…EcNOhsa0G7bdw==`, 96 files.
+  - `publish` logged `Signed provenance statement`, transparency log index **4591752026**, and
+    `+ omp-oracle@0.4.21`.
+  - The [GitHub release](https://github.com/alphastorm/omp-oracle/releases/tag/v0.4.21) uses the
+    CHANGELOG section.
+- Registry, visible about two minutes after the publish:
+  - `dist.shasum` equals the `verify` pack shasum; `dist.fileCount` 96; `dist-tags.latest`
+    `0.4.21`.
+  - The SLSA provenance names commit `be6cb3c51a4c0596c7603bb020b41ef31e70b90e`,
+    `refs/tags/v0.4.21`, `.github/workflows/release.yml`, run attempt 1.
+  - Consumer check: `npm audit signatures` reported 2 packages with verified attestations. The
+    install resolves `@steipete/sweet-cookie` 0.6.0.
+- Installs: the MacBook with `omp plugin install omp-oracle@0.4.21`, the second workstation with
+  `git pull --ff-only` and `bun install --frozen-lockfile`, both on Oh My Pi 19.8.14 with
+  `agent-browser` 0.45.0. On the second workstation a model-free preflight from the installed entry
+  point reported ready; no browser launched.
+- Sessions started before the install: 3 on the MacBook (including the release session) and 1 on
+  the second workstation. They keep their extension code until restarted and start the new worker,
+  which holds all four fixes.
+- Post-install jobs through the installed entry point, on a fresh throwaway copy:
+  - `9e51e40b` pro_standard, working in steps, 101.1 s: reached Pro from Instant, acknowledged the
+    usage notice, and saved the whole answer.
+  - `2eb3abff`, its follow-up in the same conversation, 40.5 s: response index 1, with its CSV file
+    and a Python block.
+- Known limit, older than this release: derived Markdown flattens nested lists. An answer in one
+  `markdown` block keeps them, because it is saved verbatim.
+- Not exercised: no live Grok job, cookie import by `/oracle-auth`, relay transport, or native
+  Windows run.
+
 #### 0.4.20 (2026-12-25, `5959a4c`)
 
 Times below are UTC, on 2026-12-26.
