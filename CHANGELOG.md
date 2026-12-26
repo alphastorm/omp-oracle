@@ -4,15 +4,16 @@ Versions from `0.1.0` are `omp-oracle` releases; the numbering restarts for the 
 identity and does not continue upstream `pi-oracle`'s `0.7.x` line. The inherited upstream
 history is kept below the divider.
 
-## Unreleased
+## 0.4.20 - 2026-12-25
 
 ### Added
 
-- All five Oracle tools return structured results in Pi codemode without replacing the existing tool text or details.
+- all five Oracle tools return structured results in Pi codemode without replacing the existing tool text or details
 
 ### Changed
 
-- the development baseline moves to `pi` 1.12.0 (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` `^1.12.0`), which pins patched `semver` and `minimatch`, so the development audit is clean without an override. The published package does not change: the `pi` packages remain optional wildcard peers
+- the development baseline moves to `pi` 1.12.0 (`@earendil-works/pi-ai` and `@earendil-works/pi-coding-agent` `^1.12.0`), which pins patched `semver` and `minimatch`, so the development audit is clean without an override. For users nothing changes: the `pi` packages remain optional wildcard peers
+- `@steipete/sweet-cookie`, the only published dependency, moves to `^0.6.0`
 
 ### Fixed
 
@@ -24,8 +25,8 @@ history is kept below the divider.
 - a message that ChatGPT or Grok takes longer than 20 seconds to accept, as on a slow connection, no longer fails its job; the worker waits up to 2 minutes
 - a missing Node binary fails the submission with the reason; it could crash the host session
 - a session that was open while `omp-oracle` was updated or removed asks for a restart (`session_outdated`) when the version it loaded is gone, instead of starting jobs that can only fail. Queued jobs wait for a session with the new version
-- `/oracle-auth` reads sign-in cookies on macOS from Chrome 158 or newer when the browser runs from a custom user data directory; it returned none before. With `auth.chromiumKeychain`, the auth log now also counts cookies it cannot decrypt instead of dropping them silently.
-- `oracle_read` and `/oracle-read` no longer split a surrogate pair at the 4,000-UTF-16-unit preview boundary.
+- `/oracle-auth` reads sign-in cookies on macOS from Chrome 158 or newer when the browser runs from a custom user data directory; it returned none before. With `auth.chromiumKeychain`, the auth log now also counts cookies it cannot decrypt instead of dropping them silently
+- `oracle_read` and `/oracle-read` no longer split a surrogate pair at the 4,000-UTF-16-unit preview boundary
 
 ## 0.4.19 - 2026-12-10
 
