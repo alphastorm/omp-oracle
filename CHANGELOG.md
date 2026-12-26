@@ -4,6 +4,12 @@ Versions from `0.1.0` are `omp-oracle` releases; the numbering restarts for the 
 identity and does not continue upstream `pi-oracle`'s `0.7.x` line. The inherited upstream
 history is kept below the divider.
 
+## Unreleased
+
+### Fixed
+
+- a job whose model works in steps saves its answer. ChatGPT's new progress messages counted as replies of their own, so the job ended as `complete_with_artifact_errors` without a response until it was recollected
+
 ## 0.4.20 - 2026-12-25
 
 ### Added
