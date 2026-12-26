@@ -3,6 +3,7 @@
 // Scope: Extension-side queue orchestration only; shared promotion primitives live in extensions/oracle/shared and worker-side autonomous promotion stays in run-job.mjs.
 // Usage: Imported by oracle tools/commands when queued jobs may advance after submission or cancellation.
 // Invariants/Assumptions: Queue promotion runs under the global admission lock and only promotes jobs with durable archives and acquired runtime/conversation leases.
+import { existsSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import {
   buildConversationLeaseMetadata,
@@ -71,6 +72,8 @@ async function failQueuedPromotion(job: OracleJob, message: string, at: string):
 }
 
 export async function promoteQueuedJobsWithinAdmissionLock(options: PromoteQueuedJobsOptions): Promise<{ promotedJobIds: string[] }> {
+  // An update can delete the worker this session would start. Its queued jobs then wait for a session that has the new one.
+  if (!options.spawnWorkerFn && !existsSync(options.workerPath)) return { promotedJobIds: [] };
   return runQueuedJobPromotionPass<OracleJob>({
     listQueuedJobs,
     refreshJob: (jobId) => readJob(jobId),

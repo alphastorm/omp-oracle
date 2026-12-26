@@ -8,6 +8,7 @@ import { constants as fsConstants, existsSync, realpathSync, readFileSync } from
 import { access, mkdir, readFile, rm, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, dirname, isAbsolute, join, relative, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CONFIG_DIR_NAME } from "@earendil-works/pi-coding-agent";
 import { assertNotKnownBrowserUserDataPath, sweetCookieSafeStoragePasswordScrubbedEnv } from "../shared/browser-profile-helpers.mjs";
 import { jobBlocksAdmission } from "../shared/job-coordination-helpers.mjs";
@@ -21,6 +22,9 @@ import { resolveOracleProviderArchivePlan } from "./provider-capabilities.js";
 import { createLease, listLeaseMetadata, readLeaseMetadata, releaseJobLease, releaseLease } from "./locks.js";
 
 const SEED_GENERATION_FILE = ".oracle-seed-generation";
+/** The worker of the version this session loaded. Updating or removing omp-oracle can delete it while the session runs on. */
+const SESSION_WORKER_PATH = fileURLToPath(new URL("../worker/run-job.mjs", import.meta.url));
+export const ORACLE_SESSION_OUTDATED_MESSAGE = "omp-oracle was updated or removed after this session started. Restart the session to run Oracle jobs.";
 const AGENT_BROWSER_BIN = resolveAgentBrowserBinary();
 
 const WORKSPACE_ROOT_MARKERS = [
@@ -366,6 +370,7 @@ async function assertManagedBrowserProfileReady(config: OracleConfig, profileDir
 }
 
 export async function assertOracleSubmitPrerequisites(config: OracleConfig, provider: OracleProvider = config.defaults.provider): Promise<void> {
+  if (!existsSync(SESSION_WORKER_PATH)) throw new Error(ORACLE_SESSION_OUTDATED_MESSAGE);
   if (config.browser.chatGptRelayEndpoint) {
     await assertRelayReady(config.browser.chatGptRelayEndpoint);
   } else if (config.browser.chatGptManagedProfileDir) {

@@ -638,6 +638,7 @@ Failed tool calls return `details.error.code`, and failed worker runs (marked `W
 | `oracle_config_invalid` | `oracle.json` fails parse, schema, or project-scope rules | Fix `oracle.json` keys and values ([Config files](#config-files)) |
 | `browser_executable_missing` | Configured `browser.executablePath` does not exist | Fix `browser.executablePath` or install Chrome there |
 | `browser_executable_not_executable` | `browser.executablePath` is not an executable file | Fix permissions or point `browser.executablePath` at Chrome |
+| `session_outdated` | `omp-oracle` was updated or removed after this session started, and the version it loaded is gone | Restart the session. Its queued jobs start from any session that has the new version |
 | `local_dependency_missing` | `agent-browser`, `tar`, `zstd`, or `cp` not found | Install the missing binary or set its path variable ([Missing dependency](#a-local-dependency-like-agent-browser-tar-or-zstd-is-missing)) |
 | `oracle_profile_path_unsafe` | Seed or runtime dir is inside a real browser profile | Move `authSeedProfileDir` and `runtimeProfilesDir` outside real browser roots |
 | `runtime_profiles_dir_unwritable` | `browser.runtimeProfilesDir` cannot be created or written | Fix permissions or set a writable `browser.runtimeProfilesDir` |

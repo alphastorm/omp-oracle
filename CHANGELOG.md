@@ -22,6 +22,7 @@ history is kept below the divider.
 - cancelling a job while its worker is starting no longer leaves a browser or a copy of the signed-in profile behind
 - cleaning up a finished job no longer releases its ChatGPT or Grok conversation while a follow-up is using it
 - a missing Node binary fails the submission with the reason; it could crash the host session
+- a session that was open while `omp-oracle` was updated or removed asks for a restart (`session_outdated`) when the version it loaded is gone, instead of starting jobs that can only fail. Queued jobs wait for a session with the new version
 - `/oracle-auth` reads sign-in cookies on macOS from Chrome 158 or newer when the browser runs from a custom user data directory; it returned none before. With `auth.chromiumKeychain`, the auth log now also counts cookies it cannot decrypt instead of dropping them silently.
 - `oracle_read` and `/oracle-read` no longer split a surrogate pair at the 4,000-UTF-16-unit preview boundary.
 
