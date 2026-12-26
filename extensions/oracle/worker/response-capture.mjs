@@ -150,16 +150,23 @@ export function captureScopedResponse({ responseIndex = 0, messageId, report = f
     }
   }
   // A code block is a `pre` (the earlier shell names its language in a `language-*` class) or the
-  // redesigned shell's `CodeBlock-…` container, whose action bar names it ("YAML") beside the copy
-  // and wrap buttons. A live reply nests a `pre` in that container, a reloaded conversation renders
-  // a bare block `code` (both observed 2026-10-16), and a runnable block holds an editor. The
-  // outermost block wins, so neither a presentation `pre` nor a container's own `pre` is counted
-  // twice.
+  // redesigned shell's frame, whose action bar names it ("YAML") beside a "Copy code" button. The
+  // frame's class changes (`CodeBlock-…` until 2026-12-10, a hash since), so a frame is what holds
+  // that button and its code, and no prose. The code is a `pre`, a bare block `code`, or the editor
+  // of a runnable block. The outermost block wins, so neither a presentation `pre` nor a frame's
+  // own `pre` is counted twice.
   const CODE = 'code, .cm-content';
-  const isCodeContainer = (node) => node.tagName !== 'PRE' && /(?:^|\s)CodeBlock-/.test(node.getAttribute('class') || '') && Boolean(node.querySelector(CODE));
-  const isBlock = (node) => node.tagName === 'PRE' || isCodeContainer(node);
-  // A rendered diagram is an SVG inside the code frame: its text is layout, never the diagram source.
-  const isDiagram = (block) => Boolean(block.querySelector('svg')) && !block.querySelector(CODE);
+  const PROSE = 'p, li, table, blockquote, h1, h2, h3, h4, h5, h6';
+  const codeFrames = new Set([root, clone].flatMap((scope) => [...scope.querySelectorAll('button[aria-label="Copy code"]')].flatMap((button) => {
+    let frame = button.parentElement;
+    while (frame !== scope && !frame.querySelector(CODE)) frame = frame.parentElement;
+    return frame.querySelector(CODE) && !frame.querySelector(PROSE) ? [frame] : [];
+  })));
+  // A rendered diagram is an SVG inside a code frame or, since 2026-12-25, a widget of its own that
+  // loads after the text. What it shows is layout, never the diagram source.
+  const isDiagramWidget = (node) => node.tagName !== 'CODE' && /mermaid/i.test(`${node.getAttribute('class')} ${node.getAttribute('aria-label')}`);
+  const isBlock = (node) => node.tagName === 'PRE' || codeFrames.has(node) || isDiagramWidget(node);
+  const isDiagram = (block) => !block.querySelector(CODE) && (isDiagramWidget(block) || Boolean(block.querySelector('svg')));
   const blockCode = (block) => block.querySelector('pre code') || block.querySelector(CODE) || block;
   const blockText = (code) => code.matches('.cm-content') ? editorText(code) : code.textContent || '';
   const blockLanguage = (block, code) => {
@@ -167,13 +174,14 @@ export function captureScopedResponse({ responseIndex = 0, messageId, report = f
     if (declared) return declared;
     const label = [...block.querySelectorAll('div,span')].find((leaf) => !leaf.firstElementChild && !leaf.contains(code) && !code.contains(leaf)
       && !leaf.closest('button,[role="button"]') && (leaf.textContent || '').trim())?.textContent?.trim() || '';
-    return /^[A-Za-z][\w+#-]{0,31}$/.test(label) ? label.toLowerCase() : '';
+    // "Code" labels a block without a language.
+    return /^[A-Za-z][\w+#-]{0,31}$/.test(label) && label !== 'Code' ? label.toLowerCase() : '';
   };
   const insideBlock = (node) => {
     for (let up = node.parentElement; up && root.contains(up); up = up.parentElement) if (isBlock(up)) return true;
     return false;
   };
-  const codeBlocks = [...root.querySelectorAll('pre, [class*="CodeBlock-"]')].filter((node) => isBlock(node) && !insideBlock(node) && !isDiagram(node)).map((block, index) => {
+  const codeBlocks = [root, ...root.querySelectorAll('*')].filter((node) => isBlock(node) && !insideBlock(node) && !isDiagram(node)).map((block, index) => {
     const code = blockCode(block);
     return { index, language: blockLanguage(block, code), text: blockText(code) };
   });
