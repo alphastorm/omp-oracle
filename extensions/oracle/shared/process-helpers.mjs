@@ -372,7 +372,10 @@ export function isProcessAlive(pid) {
 
 /** Every release starts a worker as `<node> <path>/run-job.mjs <job id> [...]`. @param {string} command @param {string} jobId */
 function commandRunsWorker(command, jobId) {
-  return command.split("run-job.mjs").slice(1).some((rest) => rest.replace(/^["']?\s+["']?/, "").startsWith(jobId));
+  return command.split("run-job.mjs").slice(1).some((rest) => {
+    const [gap, firstArgument] = rest.split(/["'\s]+/);
+    return gap === "" && firstArgument === jobId;
+  });
 }
 
 /**
