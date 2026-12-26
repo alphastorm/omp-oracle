@@ -22,7 +22,7 @@ const CURRENT_SHELL_COMPOSER = [
 test("the redesigned shell is ready only with an enabled Ask ChatGPT composer beside Add files", () => {
   assert.equal(snapshotHasUsableComposerControls(CURRENT_SHELL_COMPOSER), true);
   assert.equal(snapshotHasUsableComposerControls(CURRENT_SHELL_COMPOSER.replace("[ref=e115]", "[disabled, ref=e115]")), false);
-  assert.equal(snapshotHasUsableComposerControls(CURRENT_SHELL_COMPOSER.replace('textbox "Ask ChatGPT"', 'textbox "Work with ChatGPT"')), false);
+  assert.equal(snapshotHasUsableComposerControls(CURRENT_SHELL_COMPOSER.replace('textbox "Ask ChatGPT"', 'textbox "Search chats"')), false);
   assert.equal(snapshotHasUsableComposerControls(CURRENT_SHELL_COMPOSER.replace('button "Add files and more"', 'button "Attach"')), false);
 });
 

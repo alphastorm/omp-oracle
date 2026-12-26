@@ -20,8 +20,9 @@ export const CHATGPT_CANONICAL_APP_ORIGINS = Object.freeze([
 
 // Accessible names of the ChatGPT controls the worker drives. The redesigned web app (observed
 // 2026-09-29) comes first; the earlier names stay recognized because the redesign rolls out per
-// account, so one operator can meet either shell.
-export const CHATGPT_COMPOSER_LABELS = Object.freeze(["Ask ChatGPT", "Chat with ChatGPT"]);
+// account, so one operator can meet either shell. A chat in which the model has used tools names its
+// composer "Work with ChatGPT" (observed 2026-12-25); classifyChatAuthPage refuses that one outside a chat.
+export const CHATGPT_COMPOSER_LABELS = Object.freeze(["Ask ChatGPT", "Chat with ChatGPT", "Work with ChatGPT"]);
 export const CHATGPT_ADD_FILES_LABEL = "Add files and more";
 export const CHATGPT_SEND_LABELS = Object.freeze(["Send", "Send prompt"]);
 export const CHATGPT_STOP_LABELS = Object.freeze(["Stop", "Stop answering", "Stop streaming", "Stop generating"]);

@@ -56,6 +56,17 @@ test("Cloudflare verification may settle but a blocking challenge remains distin
   );
 });
 
+// Observed 2026-12-25: a chat in which the model used tools offers "Work with ChatGPT" for the follow-up.
+test("the Work composer is ready inside a chat and a separate surface elsewhere", () => {
+  const page = {
+    ...base,
+    snapshot: '- textbox "Work with ChatGPT" [ref=e85]: \n- button "Add files and more" [expanded=false, ref=e84]\n- button "Select ChatGPT model" [expanded=false, ref=e111]',
+    probe: { ok: true, status: 200, bodyHasId: true },
+  };
+  assert.equal(classifyChatAuthPage({ ...page, url: "https://chatgpt.com/c/6b2f3fcc-4984-83ea-8666-68222ecca4d2" }).state, "authenticated_and_ready");
+  assert.equal(classifyChatAuthPage(page).state, "unknown");
+});
+
 test("an anonymous ua-* visitor beside login controls is signed out, never an account to resolve", () => {
   // /backend-api/me answers 200 with a ua-* id for a logged-out visitor.
   const probe = (fields) => normalizeLoginProbeResult({ ok: false, status: 200, bodyHasId: true, ...fields });
