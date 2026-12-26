@@ -83,7 +83,7 @@ omp install omp-oracle        # Oh My Pi
 pi install npm:omp-oracle     # pi
 ```
 
-If the upstream `pi-oracle` package is installed, remove it first (`omp plugin uninstall pi-oracle` or `pi remove npm:pi-oracle`) so `/oracle` and the `oracle_*` tools register once. To install from Git `main` or a local checkout, or to switch back to npm, see [Switch install source](docs/OPERATIONS.md#switch-install-source).
+If the upstream `pi-oracle` package is installed, remove it first (`omp plugin uninstall pi-oracle` or `pi remove npm:pi-oracle`) so `/oracle` and the `oracle_*` tools register once. To install from the Oh My Pi marketplace, Git `main`, or a local checkout, or to switch back to npm, see [Switch install source](docs/OPERATIONS.md#switch-install-source).
 
 ### 2. Check requirements
 
