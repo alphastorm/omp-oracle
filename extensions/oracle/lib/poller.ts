@@ -103,7 +103,7 @@ function jobMatchesContext(job: { projectId: string; sessionId: string }, sessio
 }
 
 function getWakeupTargetLeaseKey(sessionKey: string): string {
-  return `${sessionKey}::${process.pid}`;
+  return `${sessionKey}::${readPidView()}::${process.pid}`;
 }
 
 /**

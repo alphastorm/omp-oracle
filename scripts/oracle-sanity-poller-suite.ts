@@ -212,7 +212,7 @@ async function testPollerNotification(config: OracleConfig): Promise<void> {
   await promoteQueuedJobsWithinAdmissionLock({
     workerPath: "/tmp/fake-oracle-worker.mjs",
     source: "oracle-sanity-poller-promote",
-    spawnWorkerFn: async () => ({ pid: 4545, nonce: "poller" }),
+    spawnWorkerFn: async () => undefined,
   });
   await releaseRuntimeLease(readJob(jobId)?.runtimeId);
   await completeJob(jobId);

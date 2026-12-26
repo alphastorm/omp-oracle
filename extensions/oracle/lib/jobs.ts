@@ -3,7 +3,7 @@
 // Scope: Extension-facing job management only; low-level shared process and state primitives live in extensions/oracle/shared.
 // Usage: Imported by oracle commands, tools, queue logic, poller flows, and runtime cleanup/reconciliation paths.
 // Invariants/Assumptions: Job mutations happen under per-job locks, worker identity checks defend against PID reuse, and persisted jobs remain the source of truth.
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { createReadStream, existsSync, readFileSync, realpathSync } from "node:fs";
 import { chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
@@ -28,8 +28,8 @@ import {
   transitionOracleJobPhase,
 } from "../shared/job-lifecycle-helpers.mjs";
 import type { OracleJobLifecycleEvent as SharedOracleJobLifecycleEvent, OracleJobPhase as SharedOracleJobPhase, OracleJobStatus as SharedOracleJobStatus } from "../shared/job-lifecycle-helpers.mjs";
-import { hasDurableWorkerHandoff as sharedHasDurableWorkerHandoff, shouldRemoveJobArchive } from "../shared/job-coordination-helpers.mjs";
-import { primeProcessCommands, readWorkerState, spawnDetachedNodeProcess, stopWorkerProcess, type OracleWorkerPidView } from "../shared/process-helpers.mjs";
+import { shouldRemoveJobArchive } from "../shared/job-coordination-helpers.mjs";
+import { primeProcessCommands, readWorkerState, stopWorkerProcess, type OracleWorkerPidView } from "../shared/process-helpers.mjs";
 import { sharedBrowserCleanupFields, type ManagedBrowserRecord } from "../shared/managed-browser-helpers.mjs";
 import type { OracleConfig, OracleResolvedSelection } from "./config.js";
 import { getOracleJobsDir, isTrustedOracleJobDir, isValidOracleJobId, listTrustedOracleJobIds } from "../shared/state-path-helpers.mjs";
@@ -49,7 +49,7 @@ export const ORACLE_MISSING_WORKER_GRACE_MS = 30_000;
 export const ORACLE_STALE_HEARTBEAT_MS = 3 * 60 * 1000;
 /** A cancellation whose worker is still running after this long is retried by the next reconcile. */
 const ORACLE_CANCEL_RETRY_MS = 30_000;
-/** How long a cancellation waits for a worker it cannot check to stop itself; longer than the worker's heartbeat interval. */
+/** How long a cancellation waits for a worker it cannot stop to stop itself; longer than the worker's heartbeat interval. */
 const ORACLE_CANCEL_ANSWER_TIMEOUT_MS = 15_000;
 export const ORACLE_NOTIFICATION_CLAIM_TTL_MS = 60_000;
 export const ORACLE_WAKEUP_MAX_ATTEMPTS = 3;
@@ -83,12 +83,6 @@ export function hasRetainedPreSubmitArchive(job: Pick<OracleJob, "submittedAt" |
 }
 
 export { shouldRemoveJobArchive };
-
-export function hasDurableWorkerHandoff(
-  job: Pick<OracleJob, "status" | "phase" | "workerPid" | "workerStartedAt" | "heartbeatAt">,
-): boolean {
-  return sharedHasDurableWorkerHandoff(job);
-}
 
 export function hasPersistedOriginSession(
   job: Pick<OracleJob, "originSessionFile" | "sessionId">,
@@ -204,8 +198,8 @@ export interface OracleJob {
   reasoningPath?: string;
   logsDir: string;
   workerLogPath: string;
+  /** Recorded by the worker itself, before it does anything else. */
   workerPid?: number;
-  workerNonce?: string;
   /** Written for releases through 0.4.19, which identify a worker by it. */
   workerStartedAt?: string;
   /** Where `workerPid` means something; ignored once another worker's PID or start time is recorded. */
@@ -418,6 +412,10 @@ function getLastActivityMs(job: Pick<OracleJob, "heartbeatAt" | "submittedAt" | 
   return parseTimestamp(job.heartbeatAt) ?? parseTimestamp(job.submittedAt) ?? parseTimestamp(job.createdAt);
 }
 
+function workerHasGoneSilent(job: OracleJob, now = Date.now()): boolean {
+  return now - (getLastActivityMs(job) ?? 0) > ORACLE_STALE_HEARTBEAT_MS;
+}
+
 export function getStaleOracleJobReason(job: OracleJob, now = Date.now()): string | undefined {
   if (!isActiveOracleJob(job)) return undefined;
 
@@ -468,7 +466,7 @@ function getTerminalCleanupStaleReason(job: Pick<OracleJob, "cleanupPending" | "
 }
 
 export async function cleanupJobResources(
-  job: Pick<OracleJob, "submittedAt" | "runtimeId" | "runtimeProfileDir" | "runtimeSessionName" | "conversationId" | "archivePath" | "archiveDeletedAfterUpload" | "config" | "relayTargetId" | "managedBrowser">,
+  job: Pick<OracleJob, "id" | "submittedAt" | "runtimeId" | "runtimeProfileDir" | "runtimeSessionName" | "conversationId" | "archivePath" | "archiveDeletedAfterUpload" | "config" | "relayTargetId" | "managedBrowser">,
 ): Promise<OracleCleanupReport> {
   const report: OracleCleanupReport = { attempted: [], warnings: [] };
 
@@ -484,6 +482,7 @@ export async function cleanupJobResources(
   }
 
   const runtimeReport = await cleanupRuntimeArtifacts({
+    jobId: job.id,
     runtimeId: job.runtimeId,
     runtimeProfileDir: job.runtimeProfileDir,
     runtimeSessionName: job.runtimeSessionName,
@@ -625,37 +624,28 @@ export async function reconcileStaleOracleJobs(): Promise<OracleJob[]> {
   const jobs = listOracleJobDirs().map(readJob).filter((job): job is OracleJob => Boolean(job));
   await primeProcessCommands(jobs.map((job) => job.workerPid));
 
-  for (const job of jobs) {
+  for (const { id } of jobs) {
+    // Stopping an earlier job's worker can take seconds, so each job is read again before it is judged. Workers are stopped
+    // outside the job lock, because a worker that is told to stop takes that lock to record how its job ended.
+    const job = readJob(id);
+    if (!job) continue;
+
     if (terminalCleanupIsDue(job, now)) {
-      let cleanupTarget: OracleJob | undefined;
-      let blockedWarning: string | undefined;
-
-      await withJobLock(job.id, { processPid: process.pid, action: "reconcileTerminalCleanupJob" }, async () => {
-        const current = readJob(job.id);
-        if (!current || !terminalCleanupIsDue(current, now)) return;
-
-        const workerState = readWorkerState(current);
-        if (workerState === "unknown") return;
-        if (workerState === "alive") {
-          const staleCleanupReason = getTerminalCleanupStaleReason(current, now);
-          if (!staleCleanupReason) return;
-          const outcome = await stopWorkerProcess(current);
-          if (outcome === "unknown") return;
-          if (outcome === "running") {
-            blockedWarning = `Oracle terminal cleanup is blocked because worker PID ${current.workerPid} could not be terminated safely after ${staleCleanupReason}.`;
-            return;
-          }
+      const workerState = readWorkerState(job);
+      if (workerState === "unknown") continue;
+      if (workerState === "alive") {
+        const staleCleanupReason = getTerminalCleanupStaleReason(job, now);
+        if (!staleCleanupReason) continue;
+        const outcome = await stopWorkerProcess(job);
+        if (outcome === "unknown") continue;
+        if (outcome === "running") {
+          const blocked = await appendCleanupWarnings(job.id, [`Oracle terminal cleanup is blocked because worker PID ${job.workerPid} could not be terminated safely after ${staleCleanupReason}.`], recoveredAt);
+          if (blocked) repaired.push(blocked);
+          continue;
         }
-
-        cleanupTarget = current;
-      });
-
-      if (blockedWarning) {
-        const blocked = await appendCleanupWarnings(job.id, [blockedWarning], recoveredAt);
-        if (blocked) repaired.push(blocked);
-        continue;
       }
-      if (!cleanupTarget) continue;
+      const cleanupTarget = readJob(job.id);
+      if (!cleanupTarget || !terminalCleanupIsDue(cleanupTarget, now) || cleanupTarget.workerPid !== job.workerPid) continue;
 
       const cleanupReport = await cleanupJobResources(cleanupTarget);
       if (cleanupReport.warnings.length > 0) {
@@ -671,31 +661,27 @@ export async function reconcileStaleOracleJobs(): Promise<OracleJob[]> {
     const staleReason = getStaleOracleJobReason(job, now);
     if (!staleReason) continue;
 
-    let terminated = false;
-    let transitioned = false;
+    const outcome = await stopWorkerProcess(job);
+    // A cancelled worker that still reports reads the request from its record, even if this session cannot stop it.
+    if (outcome === "unknown" || (outcome === "running" && !workerHasGoneSilent(job, now))) continue;
+    const terminated = outcome === "stopped";
     let repairedJob: OracleJob | undefined;
 
     await withJobLock(job.id, { processPid: process.pid, action: "reconcileStaleOracleJob" }, async () => {
       const current = readJob(job.id);
-      if (!current) return;
-      const currentStaleReason = getStaleOracleJobReason(current, now);
-      if (!currentStaleReason) return;
+      // The worker may have ended the job on its way out, or a slow one may have claimed it only now.
+      if (!current || isTerminalOracleJob(current) || current.workerPid !== job.workerPid) return;
 
-      const cancelRequested = hasActiveCancelIntent(current);
-      const outcome = await stopWorkerProcess(current);
-      if (outcome === "unknown") return;
-      terminated = outcome === "stopped";
-      transitioned = true;
       const suffix = current.workerPid
         ? terminated
           ? ` Terminated stale worker PID ${current.workerPid}.`
           : ` Failed to terminate stale worker PID ${current.workerPid}.`
         : "";
-      repairedJob = cancelRequested && terminated
+      repairedJob = hasActiveCancelIntent(current) && terminated
         ? transitionOracleJobPhase(current, "cancelled", {
           at: recoveredAt,
           source: "oracle:reconcile",
-          message: `Recovered requested cancellation: ${currentStaleReason}.${suffix}`.trim(),
+          message: `Recovered requested cancellation: ${staleReason}.${suffix}`.trim(),
           clearNotificationClaim: true,
           patch: {
             heartbeatAt: recoveredAt,
@@ -706,20 +692,20 @@ export async function reconcileStaleOracleJobs(): Promise<OracleJob[]> {
         : transitionOracleJobPhase(current, "failed", {
           at: recoveredAt,
           source: "oracle:reconcile",
-          message: `Recovered stale job: ${currentStaleReason}.${suffix}`.trim(),
+          message: `Recovered stale job: ${staleReason}.${suffix}`.trim(),
           clearNotificationClaim: true,
           patch: {
             heartbeatAt: recoveredAt,
             cleanupPending: terminated,
             error: current.error
-              ? `${current.error}\nRecovered stale job: ${currentStaleReason}.${suffix}`.trim()
-              : `Recovered stale job: ${currentStaleReason}.${suffix}`.trim(),
+              ? `${current.error}\nRecovered stale job: ${staleReason}.${suffix}`.trim()
+              : `Recovered stale job: ${staleReason}.${suffix}`.trim(),
           },
         });
       await writeJobUnlocked(repairedJob);
     });
 
-    if (!transitioned || !repairedJob || !isTerminalOracleJob(repairedJob)) continue;
+    if (!repairedJob) continue;
 
     if (!terminated) {
       const cleanupWarnings = [
@@ -877,9 +863,9 @@ export async function markWakeupSettled(
 }
 
 /**
- * A worker that cannot be checked is never signalled: a running one reads the cancellation from its job record at its next
- * heartbeat and ends the job itself. Returns the job once it has, or still active if the worker reported recently but has not
- * answered. Returns undefined for a worker silent for as long as a stale one; the cancellation then releases its job.
+ * A worker this session cannot check, or cannot signal, reads the cancellation from its job record at its next heartbeat and
+ * ends the job itself. Returns the job once it has, or still active if the worker reported recently but has not answered.
+ * Returns undefined for a worker that is gone, or silent for as long as a stale one; the cancellation then releases its job.
  */
 async function waitForWorkerToCancel(id: string): Promise<OracleJob | undefined> {
   const deadline = Date.now() + ORACLE_CANCEL_ANSWER_TIMEOUT_MS;
@@ -887,7 +873,7 @@ async function waitForWorkerToCancel(id: string): Promise<OracleJob | undefined>
     const job = readJob(id);
     if (!job) throw new Error(`Oracle job not found: ${id}`);
     if (isTerminalOracleJob(job)) return job;
-    if (Date.now() - (getLastActivityMs(job) ?? 0) > ORACLE_STALE_HEARTBEAT_MS) return undefined;
+    if (workerHasGoneSilent(job) || readWorkerState(job) === "dead") return undefined;
     if (Date.now() >= deadline) return job;
     await sleep(250);
   }
@@ -934,11 +920,10 @@ export async function cancelOracleJob(id: string, reason = "Cancelled by user"):
     });
 
     const outcome = cancelTarget ? await stopWorkerProcess(cancelTarget) : "stopped";
-    if (outcome === "unknown") {
+    if (outcome !== "stopped") {
       const answered = await waitForWorkerToCancel(id);
       if (answered) return answered;
     }
-    const terminated = outcome !== "running";
     let transitioned = false;
     let cancelled: OracleJob | undefined;
     await withJobLock(id, { processPid: process.pid, action: "finalizeCancelOracleJob", jobId: id }, async () => {
@@ -949,33 +934,20 @@ export async function cancelOracleJob(id: string, reason = "Cancelled by user"):
         return;
       }
       transitioned = true;
-      cancelled = transitionOracleJobPhase(latest, terminated ? "cancelled" : "failed", {
+      cancelled = transitionOracleJobPhase(latest, "cancelled", {
         at: now,
         source: "oracle:cancel",
-        message: terminated
-          ? `Job cancelled: ${latest.cancelReason ?? reason}${outcome === "unknown" ? ` (worker PID ${latest.workerPid} could not be checked and had stopped reporting)` : ""}`
-          : `Job cancellation failed because worker PID ${latest.workerPid ?? "unknown"} did not exit.`,
+        message: `Job cancelled: ${latest.cancelReason ?? reason}${outcome === "stopped" ? "" : ` (worker PID ${latest.workerPid} could not be ${outcome === "running" ? "stopped" : "checked"} and is gone or no longer reports)`}`,
         clearNotificationClaim: true,
         patch: {
           heartbeatAt: now,
-          cleanupPending: terminated,
-          error: terminated ? latest.cancelReason ?? reason : `${latest.cancelReason ?? reason}; worker PID ${latest.workerPid ?? "unknown"} did not exit`,
+          cleanupPending: true,
+          error: latest.cancelReason ?? reason,
         },
       });
       await writeJobUnlocked(cancelled);
     });
     if (!cancelled || !transitioned) return cancelled ?? readJob(id)!;
-
-    if (!terminated) {
-      const cleanupWarnings = [
-        `Oracle runtime cleanup is blocked because worker PID ${cancelled.workerPid ?? cancelTarget?.workerPid ?? "unknown"} could not be terminated safely.`,
-      ];
-      return updateJob(id, (job) => applyOracleJobCleanupWarnings(job, cleanupWarnings, {
-        at: now,
-        source: "oracle:cancel",
-        message: "Runtime cleanup remained blocked after cancellation.",
-      }));
-    }
 
     const cleanupReport = await cleanupJobResources(cancelled);
     if (cleanupReport.warnings.length === 0) {
@@ -1137,10 +1109,3 @@ export function resolveArchiveInputs(cwd: string, files: string[]): { absolute: 
   });
 }
 
-export async function spawnWorker(
-  workerPath: string,
-  jobId: string,
-): Promise<{ pid: number | undefined; nonce: string }> {
-  const nonce = randomUUID();
-  return { pid: await spawnDetachedNodeProcess(workerPath, [jobId, nonce]), nonce };
-}

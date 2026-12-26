@@ -137,7 +137,7 @@ test("config rejects driver-invalid session prefixes while retaining Unicode let
 test("runtime cleanup closes listed sessions only", { skip: process.platform === "win32" }, async () => {
   for (const listed of [[], ["oracle-x"]]) {
     await writeDriver("agent-browser 0.45.0", listed);
-    const report = await cleanupRuntimeArtifacts({ runtimeSessionName: "oracle-x" });
+    const report = await cleanupRuntimeArtifacts({ jobId: "x", runtimeSessionName: "oracle-x" });
     assert.deepEqual(report.warnings, []);
     assert.deepEqual(await driverCommands(), listed.length
       ? [["session", "list"], ["--session", "oracle-x", "close"], ["session", "list"]]

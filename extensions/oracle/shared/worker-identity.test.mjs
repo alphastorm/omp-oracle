@@ -48,7 +48,7 @@ async function startProcess(t, args, script = IDLE) {
 
 async function startWorker(t, script) {
   const id = randomUUID();
-  const child = await startProcess(t, ["run-job.mjs", id], script);
+  const child = await startProcess(t, ["/worker/run-job.mjs", id], script);
   return { child, worker: { id, workerPid: child.pid } };
 }
 
@@ -92,10 +92,13 @@ test("a PID that belongs to another process means the worker is gone, and is nev
 
 test("a process that names the job without running it is unknown, and is never signalled", async (t) => {
   const id = randomUUID();
-  const reader = await startProcess(t, [`/tmp/oracle-${id}/logs/worker.log`]);
-  const worker = { id, workerPid: reader.pid };
-  assert.equal(helpers.readWorkerState(worker), "unknown");
-  assert.deepEqual(await recordSignals(reader.pid, () => helpers.stopWorkerProcess(worker)), { outcome: "unknown", signals: [] });
+  // Someone reading the worker's log, someone searching for the worker, and the worker of a job whose id only starts the same.
+  for (const args of [[`/tmp/oracle-${id}/logs/worker.log`], [`run-job.mjs ${id}`], ["/worker/run-job.mjs", `${id}-2`]]) {
+    const other = await startProcess(t, args);
+    const worker = { id, workerPid: other.pid };
+    assert.equal(helpers.readWorkerState(worker), "unknown", args.join(" "));
+    assert.deepEqual(await recordSignals(other.pid, () => helpers.stopWorkerProcess(worker)), { outcome: "unknown", signals: [] });
+  }
 });
 
 test("an unreadable command line is unknown while the PID exists, and is never signalled", async (t) => {
@@ -130,7 +133,7 @@ test("a PID from another view proves nothing, but only about the worker that rec
 
 test("a worker that has exited but is not reaped is dead", { skip: process.platform === "win32" }, () => {
   const id = randomUUID();
-  const child = spawn(process.execPath, ["-e", "", "run-job.mjs", id], { stdio: "ignore" });
+  const child = spawn(process.execPath, ["-e", "", "/worker/run-job.mjs", id], { stdio: "ignore" });
   // Node reaps children on its event loop, so blocking the thread past the exit leaves a zombie that still owns its PID.
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1_500);
   assert.ok(helpers.isProcessAlive(child.pid), "the zombie should still hold its PID");

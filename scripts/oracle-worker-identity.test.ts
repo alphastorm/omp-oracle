@@ -29,7 +29,7 @@ const { cancelOracleJob, getJobDir, readJob, reconcileStaleOracleJobs, removeTer
 const { listLeaseMetadata } = await import("../extensions/oracle/lib/locks.ts");
 const { acquireRuntimeLease, countLiveRuntimeLeases } = await import("../extensions/oracle/lib/runtime.ts");
 const { transitionOracleJobPhase } = await import("../extensions/oracle/shared/job-lifecycle-helpers.mjs");
-const { createJobForTest, createTerminalJob, waitForJobState, waitForPath, workerStandInArgs } = await import("./oracle-sanity-support.ts");
+const { createJobForTest, createTerminalJob, waitForJobState, waitForPath, withSignalsRefused, workerStandInArgs } = await import("./oracle-sanity-support.ts");
 test.after(() => rm(root, { recursive: true, force: true }));
 
 const NO_SUCH_PID = 2_147_483_647;

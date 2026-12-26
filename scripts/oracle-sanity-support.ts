@@ -130,9 +130,9 @@ export function asRecord(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-/** Arguments for a Node process that stands in for `jobId`'s worker: like every real one, its command line reads `run-job.mjs <job id>`. */
+/** Arguments for a Node process that stands in for `jobId`'s worker: like every real one, its command line reads `<path>/run-job.mjs <job id>`. */
 export function workerStandInArgs(jobId: string, script = "setInterval(() => {}, 1000);"): string[] {
-  return ["-e", script, "run-job.mjs", jobId];
+  return ["-e", script, "/worker/run-job.mjs", jobId];
 }
 
 /** Runs `action` while this process may check `pid` but not signal it, as if it belonged to another user. */

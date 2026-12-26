@@ -13,14 +13,13 @@ import {
   buildConversationLeaseMetadata,
   buildRuntimeLeaseMetadata,
   compareQueuedOracleJobs,
-  hasDurableWorkerHandoff,
   jobBlocksAdmission,
-  recordSpawnedWorker,
   runQueuedJobPromotionPass,
   shouldRemoveJobArchive,
 } from "../shared/job-coordination-helpers.mjs";
 import { appendOracleJobLifecycleEvent, applyOracleJobCleanupWarnings, clearOracleJobCleanupState, TERMINAL_ORACLE_JOB_STATUSES, timedOutRecollectionBinding, transitionOracleJobPhase } from "../shared/job-lifecycle-helpers.mjs";
-import { closeAgentBrowserSession, describeOwnWorker, killProcess, killProcessTree, resolveAgentBrowserBinary, runCommand as spawnCommand, spawnDetachedNodeProcess, stopWorkerProcess } from "../shared/process-helpers.mjs";
+import { closeAgentBrowserSession, describeOwnWorker, killProcess, killProcessTree, resolveAgentBrowserBinary, runCommand as spawnCommand, spawnDetachedNodeProcess } from "../shared/process-helpers.mjs";
+import { releaseJobStateLease } from "../shared/state-coordination-helpers.mjs";
 import { getOracleJobsDir, getOracleStateDir, isTrustedOracleJobDir, isValidOracleJobId, listTrustedOracleJobIds } from "../shared/state-path-helpers.mjs";
 import { sleep } from "../shared/time-helpers.mjs";
 import { assertAgentBrowserVersionSupported } from "../shared/agent-browser-version.mjs";
@@ -389,10 +388,7 @@ async function cleanupRuntime(job) {
       warnings.push(message);
       await log(message).catch(() => undefined);
     }
-    // A job cancelled while its worker could not answer frees its conversation; another job may hold it by the time that worker cleans up.
-    const conversationLease = /** @type {Partial<import("../shared/job-coordination-helpers.d.mts").OracleConversationLeaseMetadataLike> | undefined} */ (job.conversationId
-      ? await readLeaseMetadata(ORACLE_STATE_DIR, "conversation", job.conversationId).catch(() => undefined) : undefined);
-    if (!conversationLease?.jobId || conversationLease.jobId === job.id) await releaseLease(ORACLE_STATE_DIR, "conversation", job.conversationId).catch(async (error) => {
+    await releaseJobStateLease(ORACLE_STATE_DIR, "conversation", job.conversationId, job.id).catch(async (error) => {
       const message = `Conversation lease cleanup warning: ${error instanceof Error ? error.message : String(error)}`;
       warnings.push(message);
       await log(message).catch(() => undefined);
@@ -487,48 +483,17 @@ async function promoteQueuedJobsAfterCleanup() {
           });
         });
       },
-      spawnWorker: async (job) => ({ pid: await spawnDetachedNodeProcess(WORKER_SCRIPT_PATH, [job.id]), nonce: randomUUID() }),
-      persistWorker: async (job, spawnedWorker) => {
-        await mutateAnyJob(job.id, (latest) => recordSpawnedWorker(latest, spawnedWorker));
-      },
-      hasDurableWorkerHandoff,
+      spawnWorker: async (job) => { await spawnDetachedNodeProcess(WORKER_SCRIPT_PATH, [job.id]); },
       isTerminalJob: (job) => ["complete", "failed", "cancelled"].includes(String(job.status || "")),
       failQueuedPromotion: async (job, message, at) => failQueuedPromotion(job.id, message, at),
-      terminateSpawnedWorker: async (spawnedWorker, job) => {
-        await stopWorkerProcess({ id: job.id, workerPid: spawnedWorker.pid });
-      },
-      cleanupAfterFailure: async ({ job, at, spawnedWorker }) => {
-        if (spawnedWorker) {
-          let cleanupWarnings = [];
-          try {
-            cleanupWarnings = await cleanupRuntime(job);
-          } catch (cleanupError) {
-            const message = `Cleanup-driven promotion teardown warning for ${job.id}: ${cleanupError instanceof Error ? cleanupError.message : String(cleanupError)}`;
-            cleanupWarnings = [message];
-            await log(message).catch(() => undefined);
-          }
-          if (cleanupWarnings.length > 0) {
-            await mutateAnyJob(job.id, (current) => applyOracleJobCleanupWarnings(current, cleanupWarnings, {
-              at,
-              source: "oracle:worker-cleanup-promotion",
-              message: `Cleanup-driven queued promotion teardown left ${cleanupWarnings.length} warning(s).`,
-            })).catch(() => undefined);
-            await log(`Stopping queued cleanup promotion after ${job.id} because teardown left ${cleanupWarnings.length} warning(s)`).catch(() => undefined);
-            return "break";
-          }
-          return;
-        }
-
-        // Nothing was spawned, so cleanupRuntime never ran: a failed queued job never uploads its archive.
+      cleanupAfterFailure: async ({ job }) => {
+        // A failed queued job never uploads its archive.
         const settled = readAnyJob(job.id);
         if (settled && TERMINAL_ORACLE_JOB_STATUSES.includes(settled.status) && shouldRemoveJobArchive(settled)) {
           await rm(settled.archivePath, { force: true }).catch(() => undefined);
         }
-        await releaseLease(ORACLE_STATE_DIR, "conversation", job.conversationId).catch(() => undefined);
+        await releaseJobStateLease(ORACLE_STATE_DIR, "conversation", job.conversationId, job.id).catch(() => undefined);
         await releaseLease(ORACLE_STATE_DIR, "runtime", job.runtimeId).catch(() => undefined);
-      },
-      onDurableHandoff: async (job) => {
-        await log(`Queued promotion handoff already durable for ${job.id}; leaving active job intact`).catch(() => undefined);
       },
     });
   }).catch(async (error) => {

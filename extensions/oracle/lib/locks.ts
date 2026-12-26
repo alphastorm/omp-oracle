@@ -14,6 +14,7 @@ import {
   ORACLE_METADATA_WRITE_GRACE_MS,
   ORACLE_TMP_STATE_DIR_GRACE_MS,
   readStateLeaseMetadata,
+  releaseJobStateLease,
   releaseStateLease,
   releaseStatePath,
   sweepStaleStateLocks,
@@ -114,6 +115,10 @@ export async function readLeaseMetadata<T = unknown>(kind: string, key: string):
 
 export async function releaseLease(kind: string, key: string): Promise<void> {
   await releaseStateLease(getOracleStateDir(), kind, key);
+}
+
+export async function releaseJobLease(kind: string, key: string | undefined, jobId: string): Promise<void> {
+  await releaseJobStateLease(getOracleStateDir(), kind, key, jobId);
 }
 
 export function listLeaseMetadata<T = unknown>(kind: string): T[] {

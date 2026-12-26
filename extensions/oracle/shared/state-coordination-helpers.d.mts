@@ -43,3 +43,4 @@ export declare function readStateLeaseMetadata<T = unknown>(
 ): Promise<T | undefined>;
 export declare function listStateLeaseMetadata<T = unknown>(stateDir: string, kind: string): T[];
 export declare function releaseStateLease(stateDir: string, kind: string, key: string | undefined): Promise<void>;
+export declare function releaseJobStateLease(stateDir: string, kind: string, key: string | undefined, jobId: string): Promise<void>;

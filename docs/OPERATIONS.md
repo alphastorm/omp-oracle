@@ -535,7 +535,7 @@ Wake-ups are best-effort messages sent at most three times (`0 s`, `15 s`, and `
 
 Oracle ends a job by itself once it can see that the job's worker has exited. It leaves the job alone when it cannot check the worker: `ps` is unavailable, or on Linux the worker ran in another container or before a reboot.
 
-1. Run `/oracle-cancel <job-id>`. A worker that is still running stops itself at its next heartbeat.
+1. Run `/oracle-cancel <job-id>`. A worker that is still running stops itself at its next heartbeat, unless `0.4.19` or an earlier release started it.
 2. If the job is still active, wait until 3 minutes after its last `heartbeatAt` and cancel it again. That releases the job and cleans up its runtime.
 3. If `/oracle-clean` says that a finished job's worker `cannot be checked`, rerun it after the same 3 minutes.
 
