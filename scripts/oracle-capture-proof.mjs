@@ -619,23 +619,26 @@ ${exchange('o1', 'Review this <span>context-nav.tar.zst</span>', 'own-1', text, 
     // The send state says whether a failure may have followed a prompt the provider received.
     const sendSource = extract(['clickSend', 'waitForSendAccepted']);
     const sendStates = [];
-    const runSend = (activation, acceptedAfterMs) => new Function('activation', 'acceptedAfterMs', 'sendStates', 'providerSendAccepted', `
+    const runSend = (activation, acceptedAfterMs, notice = false) => new Function('activation', 'acceptedAfterMs', 'notice', 'sendStates', 'providerSendAccepted', `
       let current = {}, now = 0;
+      async function clickRef(_job, ref) { if (ref === '@notice') notice = false; }
       const Date = { now: () => now };
       async function sleep(ms) { now += ms; }
       async function heartbeat() {}
       async function mutateJob(fn) { current = fn(current); sendStates.push(current.promptSendState); return current; }
       async function waitForSendReady() {}
-      async function sendAcceptanceState() { return { url: 'https://chatgpt.com/' + (now < acceptedAfterMs ? '' : 'c/sent'), assistantCount: 0, stopStreaming: false }; }
+      async function sendAcceptanceState() { return { url: 'https://chatgpt.com/' + (notice || now < acceptedAfterMs ? '' : 'c/sent'), assistantCount: 0, stopStreaming: false, usageNotice: notice ? { ref: '@notice' } : undefined }; }
       async function activateSendButton() { return activation; }
       async function captureDiagnostics() {}
       async function log() {}
       function sendLabelsForJob() { return ['Send prompt']; }
       function isGrokJob() { return false; }
       ${sendSource}
-      return clickSend({}, 0);`)(activation, acceptedAfterMs, sendStates, providerSendAccepted);
+      return clickSend({}, 0);`)(activation, acceptedAfterMs, notice, sendStates, providerSendAccepted);
     await runSend({ ok: true }, 45_000);
     assert.deepEqual(sendStates.splice(0), ['attempted', 'accepted'], 'A slow connection must not fail a message that the provider takes');
+    await runSend({ ok: true }, 0, true);
+    assert.deepEqual(sendStates.splice(0), ['attempted', 'accepted'], 'A message held behind the usage notice is sent once the notice is acknowledged');
     await assert.rejects(runSend({ ok: false, reason: 'disabled' }, 0), /Could not activate/);
     assert.deepEqual(sendStates.splice(0), ['attempted', 'not_sent'], 'A click that never happened sent nothing');
     await assert.rejects(runSend({ ok: true }, Infinity), /did not accept the message/);

@@ -4,7 +4,7 @@ import test from "node:test";
 import { parseSnapshotEntries } from "./artifact-heuristics.mjs";
 import * as flowHelpers from "./chatgpt-flow-helpers.mjs";
 import { matchesModelConfigurationOpener, mergeObservedSelection } from "./chatgpt-ui-helpers.mjs";
-import { classifyDeepResearchTurn, effortSelectionVisible, findDialogCloseEntry, isDeepResearchMenuEntry, parseDeepResearchWidgetText, parsePowerSliderDescription, snapshotCanSafelySkipModelConfiguration, snapshotHasDeepResearchPill, snapshotHasModelConfigurationUi, snapshotHasModelOpener, snapshotHasPowerSliderMenu, snapshotHasSelectedLatestModel, snapshotHasUsableComposerControls, snapshotStronglyMatchesRequestedModel, snapshotWeaklyMatchesRequestedModel, waitForStationaryControl } from "./chatgpt-ui-helpers.mjs";
+import { classifyDeepResearchTurn, effortSelectionVisible, findDialogCloseEntry, findUsageNoticeEntry, isDeepResearchMenuEntry, parseDeepResearchWidgetText, parsePowerSliderDescription, snapshotCanSafelySkipModelConfiguration, snapshotHasDeepResearchPill, snapshotHasModelConfigurationUi, snapshotHasModelOpener, snapshotHasPowerSliderMenu, snapshotHasSelectedLatestModel, snapshotHasUsableComposerControls, snapshotStronglyMatchesRequestedModel, snapshotWeaklyMatchesRequestedModel, waitForStationaryControl } from "./chatgpt-ui-helpers.mjs";
 
 // Composer fragment of the authenticated redesigned shell, captured 2026-09-29 by a failed job.
 const CURRENT_SHELL_COMPOSER = [
@@ -304,6 +304,20 @@ test("a modal that hides the composer is dismissed only through its Close dialog
   assert.equal(findDialogCloseEntry(announcement.replace('button "Close dialog"', 'button "Learn more"')), undefined, "an action button is never a dismissal");
   assert.equal(findDialogCloseEntry(`${CURRENT_SHELL_COMPOSER}\n- button "Close dialog" [ref=e3]`), undefined, "a reachable composer means no modal blocks it");
   assert.equal(findDialogCloseEntry(announcement.replace("[ref=e3]", "[disabled, ref=e3]")), undefined);
+});
+
+// Captured 2026-12-25 after Send on a Pro job; the message waits behind the notice.
+test("only the notice that Pro consumes usage faster is acknowledged", () => {
+  const notice = [
+    '- region "Notifications alt+T" [ref=e15]',
+    '- heading "Pro consumes usage faster" [level=2, ref=e110]',
+    '- button "Adjust effort" [ref=e111]',
+    '- button "Got it" [ref=e112]',
+    '- button "Close dialog" [ref=e113]',
+  ].join("\n");
+  assert.equal(findUsageNoticeEntry(notice)?.ref, "@e112");
+  assert.equal(findUsageNoticeEntry(notice.replace("Pro consumes usage faster", "You reached your Pro limit")), undefined, "another dialog may ask for something else");
+  assert.equal(findUsageNoticeEntry(CURRENT_SHELL_COMPOSER), undefined);
 });
 
 // Chrome gives a tab that is not the visible tab of its window no animation frames, and concurrent
