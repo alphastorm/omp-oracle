@@ -17,6 +17,7 @@ history is kept below the divider.
 
 ### Fixed
 
+- every preset works with ChatGPT's new six-stop power slider, wherever the account left it. Most changes of tier failed with `Unknown thinking-effort slider position: Light`, among them Pro after Instant. A stop now combines a model with an effort and `Medium` occurs twice, so a Thinking preset could also end up on the stronger model unnoticed; each preset now has one fixed stop. `Extra High` is gone, and `thinking_heavy` takes the strongest stop below Pro
 - a running job is no longer marked failed because another session uses a different time zone or locale, the system time zone changed, or `ps` is unavailable. Oracle recognizes a worker by its command line, and leaves a job alone while it cannot check or stop the worker, instead of treating the worker as gone
 - a worker records itself before it opens a browser, and does not start a job that was cancelled or failed while the worker was launching
 - `/oracle-cancel` reaches a worker this session cannot check or signal, such as one in another container: the worker stops itself at its next heartbeat. Cancelling again after 3 minutes without a heartbeat releases the job

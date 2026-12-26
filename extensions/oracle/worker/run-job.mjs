@@ -67,9 +67,7 @@ import {
   isDeepResearchMenuEntry,
   parseDeepResearchWidgetText,
   parsePowerSliderDescription,
-  powerSliderClosedIntoSelection,
-  powerSliderStepKey,
-  powerSliderTargetLabel,
+  powerSliderGoal,
   snapshotHasDeepResearchPill,
   snapshotHasPowerSliderMenu,
   snapshotCanSafelySkipModelConfiguration,
@@ -1469,31 +1467,36 @@ async function focusPowerSlider(job) {
 
 // Drive the current slider-based thinking-effort picker: only the current stop is rendered, so
 // step with real arrow keys and trust the slider's own description after every step. ChatGPT can
-// close the picker after a step: on 2026-09-21 onto the target, which the earlier shell's pill
-// named; on 2026-10-18 one step off Pro onto High, behind a pill named only "Select ChatGPT model".
-// A closed picker is therefore reopened and stepping resumes from the stop the slider reports.
+// close the picker after a step: on 2026-09-21 onto Instant, on 2026-10-18 one step off Pro onto
+// High. A closed picker is reopened and stepping resumes from the stop the slider reports; what the
+// composer names is no proof of the stop, because an effort can occur twice on the slider.
 // It can also swallow a press: on 2026-11-01 the first job in a fresh Chrome read High twice in a
 // row after an ArrowRight, one second into configuration. An unmoved stop therefore gets one
 // longer settle and one refocused press before the job fails; the step budget bounds both.
 const POWER_SLIDER_REOPEN_LIMIT = 2;
 
 async function configurePowerSlider(job) {
-  const target = powerSliderTargetLabel(job.selection);
+  const requested = [job.selection.modelFamily, job.selection.effort].filter(Boolean).join(" ");
   let state = await readPowerSliderState(job);
   if (!state) throw new Error("Could not read the ChatGPT thinking-effort slider");
-  await log(`Thinking-effort slider reads ${state.label} (${state.index} of ${state.count}); target ${target}`);
+  await log(`Thinking-effort slider reads ${state.label} (${state.index} of ${state.count})`);
   await recordObservedSelection({ effortLabel: `${state.label} (${state.index} of ${state.count})` });
+  /** @type {(string | undefined)[]} */
+  const labels = Array(state.count).fill(undefined);
   let focused = false;
   let reopens = 0;
   let steps = 0; // since the picker last opened
-  while (state.label !== target) {
-    if (steps >= state.count) throw new Error(`Could not set the thinking-effort slider to ${target}; it reads ${state.label}`);
+  for (;;) {
+    labels[state.index - 1] = state.label;
+    const goal = powerSliderGoal(job.selection, labels);
+    if (!goal) throw new Error(`The ChatGPT thinking-effort slider has no stop for ${requested}; it offers ${labels.map((label) => label ?? "?").join(", ")}`);
+    if (goal === state.index) break;
+    if (steps >= 2 * state.count) throw new Error(`Could not set the thinking-effort slider for ${requested}; it reads ${state.label} (${state.index} of ${state.count})`);
     if (!focused) {
       if (!(await focusPowerSlider(job))) throw new Error("Could not focus the ChatGPT thinking-effort slider");
       focused = true;
     }
-    const key = powerSliderStepKey(state.label, target);
-    if (!key) throw new Error(`Unknown thinking-effort slider position: ${state.label}`);
+    const key = goal > state.index ? "ArrowRight" : "ArrowLeft";
     const before = state.index;
     await agentBrowser(job, "press", key);
     await sleep(250);
@@ -1512,14 +1515,9 @@ async function configurePowerSlider(job) {
       }
     }
     if (next) {
-      if (next.index === before) throw new Error(`Thinking-effort slider did not move toward ${target} from ${next.label}`);
+      if (next.index === before) throw new Error(`Thinking-effort slider did not move from ${next.label} (${next.index} of ${next.count}) on ${key}`);
       state = next;
       continue;
-    }
-    if (powerSliderClosedIntoSelection(await snapshotText(job), job.selection)) {
-      await log(`Thinking-effort picker closed on ${target}; the composer already reads it`);
-      await recordObservedSelection({ effortLabel: target });
-      return;
     }
     if (reopens >= POWER_SLIDER_REOPEN_LIMIT || !snapshotHasPowerSliderMenu(await openModelConfiguration(job))) {
       throw new Error("Lost the ChatGPT thinking-effort slider while stepping");

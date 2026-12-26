@@ -33,12 +33,9 @@ export declare function requestedEffortLabel(selection: OracleUiSelection): stri
 export declare function effortSelectionVisible(snapshot: string, effortLabel: string | undefined): boolean;
 export declare function snapshotHasClosedCompactSelection(snapshot: string, selection: OracleUiSelection): boolean;
 export declare function snapshotHasModelConfigurationUi(snapshot: string): boolean;
-export declare const POWER_SLIDER_TIER_LABELS: readonly string[];
 export declare function snapshotHasPowerSliderMenu(snapshot: string): boolean;
-export declare function powerSliderClosedIntoSelection(snapshot: string, selection: OracleUiSelection): boolean;
 export declare function parsePowerSliderDescription(description: string | undefined): { label: string; index: number; count: number } | undefined;
-export declare function powerSliderTargetLabel(selection: OracleUiSelection): string;
-export declare function powerSliderStepKey(currentLabel: string, targetLabel: string): "ArrowLeft" | "ArrowRight" | undefined;
+export declare function powerSliderGoal(selection: OracleUiSelection, labels: (string | undefined)[]): number | undefined;
 export declare function isDeepResearchMenuEntry(entry: { kind?: string; label?: string; disabled?: boolean }): boolean;
 export declare function snapshotHasDeepResearchPill(snapshot: string): boolean;
 export declare function classifyDeepResearchTurn(turn: { snapshot?: string; text?: string }): "started" | "reply";

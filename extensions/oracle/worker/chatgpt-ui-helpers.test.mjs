@@ -4,7 +4,7 @@ import test from "node:test";
 import { parseSnapshotEntries } from "./artifact-heuristics.mjs";
 import * as flowHelpers from "./chatgpt-flow-helpers.mjs";
 import { matchesModelConfigurationOpener, mergeObservedSelection } from "./chatgpt-ui-helpers.mjs";
-import { classifyDeepResearchTurn, effortSelectionVisible, findDialogCloseEntry, isDeepResearchMenuEntry, parseDeepResearchWidgetText, parsePowerSliderDescription, powerSliderStepKey, powerSliderTargetLabel, snapshotCanSafelySkipModelConfiguration, snapshotHasDeepResearchPill, snapshotHasModelConfigurationUi, snapshotHasModelOpener, snapshotHasPowerSliderMenu, snapshotHasSelectedLatestModel, snapshotHasUsableComposerControls, snapshotStronglyMatchesRequestedModel, snapshotWeaklyMatchesRequestedModel, waitForStationaryControl } from "./chatgpt-ui-helpers.mjs";
+import { classifyDeepResearchTurn, effortSelectionVisible, findDialogCloseEntry, isDeepResearchMenuEntry, parseDeepResearchWidgetText, parsePowerSliderDescription, snapshotCanSafelySkipModelConfiguration, snapshotHasDeepResearchPill, snapshotHasModelConfigurationUi, snapshotHasModelOpener, snapshotHasPowerSliderMenu, snapshotHasSelectedLatestModel, snapshotHasUsableComposerControls, snapshotStronglyMatchesRequestedModel, snapshotWeaklyMatchesRequestedModel, waitForStationaryControl } from "./chatgpt-ui-helpers.mjs";
 
 // Composer fragment of the authenticated redesigned shell, captured 2026-09-29 by a failed job.
 const CURRENT_SHELL_COMPOSER = [
@@ -193,21 +193,10 @@ test("a full fresh observation clears unreadable model provenance and classifies
   assert.equal(slider.product, "thinking", "a generic picker caption must not shadow the actual effort stop");
 });
 
-test("presets map onto the five slider stops the way compact tiers already do", () => {
-  assert.equal(powerSliderTargetLabel({ modelFamily: "instant" }), "Instant");
-  assert.equal(powerSliderTargetLabel({ modelFamily: "thinking", effort: "light" }), "Medium");
-  assert.equal(powerSliderTargetLabel({ modelFamily: "thinking", effort: "standard" }), "Medium");
-  assert.equal(powerSliderTargetLabel({ modelFamily: "thinking", effort: "extended" }), "High");
-  assert.equal(powerSliderTargetLabel({ modelFamily: "thinking", effort: "heavy" }), "Extra High");
-  assert.equal(powerSliderTargetLabel({ modelFamily: "pro", effort: "standard" }), "Pro");
-  assert.equal(powerSliderTargetLabel({ modelFamily: "pro", effort: "extended" }), "Pro");
-});
-
-test("slider steps move toward the target and stop at unknown or reached positions", () => {
-  assert.equal(powerSliderStepKey("Extra High", "Instant"), "ArrowLeft");
-  assert.equal(powerSliderStepKey("Medium", "Pro"), "ArrowRight");
-  assert.equal(powerSliderStepKey("High", "High"), undefined);
-  assert.equal(powerSliderStepKey("Ultra", "Pro"), undefined);
+test("a composer that names the model with its effort still classifies the product", () => {
+  for (const [modelLabel, product] of [["Instant", "instant"], ["6.2 Sol Medium", "thinking"], ["6.3 Astra Light", "thinking"], ["6.3 Astra Pro", "pro"], ["Select model", undefined]]) {
+    assert.equal(mergeObservedSelection(undefined, { modelLabel, effortLabel: null }).product, product, modelLabel);
+  }
 });
 
 // Fixtures below are fragments of accessibility snapshots captured on 2026-09-20 from the live

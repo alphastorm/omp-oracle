@@ -7,7 +7,7 @@ import test from "node:test";
 import ts from "typescript";
 import { InMemoryCredentialStore } from "@earendil-works/pi-ai";
 import { createAgentSession, DefaultResourceLoader, ModelRuntime, SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
-import { CHATGPT_MODEL_PICKER_SELECTOR, matchesModelConfigurationOpener, mergeObservedSelection, parsePowerSliderDescription, POWER_SLIDER_TIER_LABELS, powerSliderClosedIntoSelection, powerSliderStepKey, powerSliderTargetLabel, snapshotCanSafelySkipModelConfiguration, snapshotHasPowerSliderMenu } from "../extensions/oracle/worker/chatgpt-ui-helpers.mjs";
+import { CHATGPT_MODEL_PICKER_SELECTOR, matchesModelConfigurationOpener, mergeObservedSelection, parsePowerSliderDescription, powerSliderGoal, snapshotCanSafelySkipModelConfiguration, snapshotHasPowerSliderMenu } from "../extensions/oracle/worker/chatgpt-ui-helpers.mjs";
 import { parseSnapshotEntries } from "../extensions/oracle/worker/artifact-heuristics.mjs";
 import { withLock } from "../extensions/oracle/worker/state-locks.mjs";
 
@@ -136,6 +136,10 @@ test("native Oracle status command dispatch creates no external job", { timeout:
       const jobId = "external-fixture";
       const jobPath = join(jobsDir, `oracle-${jobId}`, "job.json");
       const initial = JSON.parse(await readFile(jobPath, "utf8"));
+      // Live 2026-12-10: five stops. Live 2026-12-25: six, each a model with an effort, with Medium on two models.
+      const fiveStops = ["Instant", "Medium", "High", "Extra High", "Pro"];
+      const sixStops = ["Instant", "Medium", "High", "Light", "Medium", "Pro"];
+      let stops = fiveStops;
       let slider = "Medium, 2 of 5.";
       let pickerOpen = true;
       let focusable = false;
@@ -157,7 +161,7 @@ test("native Oracle status command dispatch creates no external job", { timeout:
       const bindings = {
         jobId, jobPath, ORACLE_STATE_DIR: join(root, "state"), process,
         readFile, writeFile, chmod, rename, withLock, mergeObservedSelection,
-        powerSliderTargetLabel, parsePowerSliderDescription, powerSliderStepKey, powerSliderClosedIntoSelection, snapshotCanSafelySkipModelConfiguration, snapshotHasPowerSliderMenu,
+        parsePowerSliderDescription, powerSliderGoal, snapshotCanSafelySkipModelConfiguration, snapshotHasPowerSliderMenu,
         matchesModelConfigurationOpener, parseSnapshotEntries,
         POWER_SLIDER_REOPEN_LIMIT: 2,
         POWER_SLIDER_ELEMENT: 'document.querySelector("[role=menuitem]")',
@@ -174,12 +178,12 @@ test("native Oracle status command dispatch creates no external job", { timeout:
         agentBrowser: async (_job, command, key) => {
           automationCalls.push([command, key]);
           if (command !== "press" || !pickerOpen) return;
-          const stop = POWER_SLIDER_TIER_LABELS.indexOf(slider.split(",")[0]);
+          const stop = parsePowerSliderDescription(slider).index - 1;
           // Live 2026-10-18: one ArrowLeft off Pro closed the picker with the composer on High.
-          const leavingPro = stop === 4 && key === "ArrowLeft";
-          const next = leavingPro ? 2 : stop + (key === "ArrowLeft" ? -1 : 1);
+          const leavingPro = stops === fiveStops && stop === 4 && key === "ArrowLeft";
+          const next = leavingPro ? 2 : Math.min(Math.max(stop + (key === "ArrowLeft" ? -1 : 1), 0), stops.length - 1);
           pickerOpen = !leavingPro && !(closeAtTarget && next === 0);
-          slider = `${POWER_SLIDER_TIER_LABELS[next]}, ${next + 1} of 5.`;
+          slider = `${stops[next]}, ${next + 1} of ${stops.length}.`;
         },
         evalPage: async (_job, expression) => {
           browserCalls.push(expression);
@@ -233,7 +237,7 @@ test("native Oracle status command dispatch creates no external job", { timeout:
       assert.equal(saved.observedSelection.effortLabel, "Medium (2 of 5)",
         "a logged observation must survive failure before configureModel returns");
       assert.equal(saved.observedSelection.product, "thinking", "observed product must not be the requested Pro");
-      assert.match(logs[0], /Medium \(2 of 5\); target Pro/);
+      assert.match(logs[0], /Medium \(2 of 5\)/);
       slider = "Pro, 5 of 5.";
       await worker.configurePowerSlider(proJob);
       await worker.recordObservedSelection(await worker.observeSelection(proJob));
@@ -262,6 +266,39 @@ test("native Oracle status command dispatch creates no external job", { timeout:
         closeAtTarget = false;
         closedSnapshot = closedComposer;
         modelLabel = "Thinking effort Pro";
+      });
+
+      await workerTest.test("a preset reaches the same stop wherever the account's slider was left", async () => {
+        const selections = {
+          instant: { modelFamily: "instant" },
+          light: { modelFamily: "thinking", effort: "light" },
+          standard: { modelFamily: "thinking", effort: "standard" },
+          extended: { modelFamily: "thinking", effort: "extended" },
+          heavy: { modelFamily: "thinking", effort: "heavy" },
+          pro: { modelFamily: "pro", effort: "standard" },
+        };
+        for (const [offered, expected] of [
+          [fiveStops, { instant: 1, light: 2, standard: 2, extended: 3, heavy: 4, pro: 5 }],
+          [sixStops, { instant: 1, light: 2, standard: 2, extended: 3, heavy: 5, pro: 6 }],
+        ]) {
+          stops = offered;
+          for (const [name, stop] of Object.entries(expected)) {
+            for (let start = 1; start <= stops.length; start += 1) {
+              pickerOpen = true;
+              slider = `${stops[start - 1]}, ${start} of ${stops.length}.`;
+              await worker.configurePowerSlider({ ...initial, selection: selections[name] });
+              assert.equal(slider, `${stops[stop - 1]}, ${stop} of ${stops.length}.`, `${name} from stop ${start} of ${stops.length}`);
+            }
+          }
+        }
+        // A slider this version does not know must fail the job, never settle for a neighbouring stop.
+        stops = ["Instant", "Medium", "High", "Max"];
+        for (const name of ["heavy", "pro"]) {
+          pickerOpen = true;
+          slider = "Medium, 2 of 4.";
+          await assert.rejects(worker.configurePowerSlider({ ...initial, selection: selections[name] }), /has no stop for (?:thinking heavy|pro standard); it offers .*Max/);
+        }
+        stops = fiveStops;
       });
 
       await workerTest.test("already-configured submissions freshly read the current slider without reconfiguring", async () => {
@@ -374,14 +411,15 @@ test("native Oracle status command dispatch creates no external job", { timeout:
         saved = JSON.parse(await readFile(jobPath, "utf8"));
         assert.equal(saved.observedSelection.effortLabel, null);
         assert.equal(saved.observedSelection.effortControls, "absent");
-        // Also exercise the existing branch where stepping closes the picker on the target.
+        // Stepping can close the picker on the target: it is reopened, and the slider itself confirms the stop.
         pickerOpen = true;
         slider = "Medium, 2 of 5.";
         closeAtTarget = true;
         closedSnapshot = '- button "Instant" [expanded=false, ref=e111]';
         await worker.configurePowerSlider({ ...initial, selection: { modelFamily: "instant" } });
         saved = JSON.parse(await readFile(jobPath, "utf8"));
-        assert.equal(saved.observedSelection.effortLabel, "Instant");
+        assert.equal(saved.observedSelection.effortLabel, "Instant (1 of 5)");
+        pickerOpen = false;
         await worker.recordObservedSelection(await worker.observeSelection(proJob));
         saved = JSON.parse(await readFile(jobPath, "utf8"));
         assert.equal(saved.observedSelection.effortLabel, null, "do not relabel configuration-time evidence as a current offered set");

@@ -51,7 +51,7 @@ Hosted CI runs only this local gate, on Node 24: `.github/workflows/ci.yml` on `
 - The locally installed `pi` loads this package in an isolated persisted JSON-mode session with separate `HOME`, agent, jobs, and state directories, and any `fetch` call fails the test.
 - Empty-project `/oracle-status` produces one successful display-marked `oracle-command-output` response without creating a browser job.
 - Two fixture projects prove that `oracle_read`, `/oracle-status`, and `/oracle-read` refuse another project's job (`job_wrong_project`) with an error naming its owning root, return it only with that explicit `projectId` (quoted roots may contain spaces), and keep `oracle_cancel` limited to the current project.
-- Production worker declarations run against fixture browser replies with real per-job locks and atomic writes: a slider reading survives a configuration failure, a picker that closes one step off Pro is reopened and stepping resumes to the target, later observations merge, and the bound research frame binds by frame id or, once its capture marker is gone, by `src`.
+- Production worker declarations run against fixture browser replies with real per-job locks and atomic writes: a slider reading survives a configuration failure, every preset reaches its stop from every starting stop on the five-stop and the six-stop slider, an unknown slider fails the job, a picker that closes one step off Pro is reopened and stepping resumes to the target, later observations merge, and the bound research frame binds by frame id or, once its capture marker is gone, by `src`.
 
 This check does not qualify TUI rendering, print-mode output, or live ChatGPT DOM and model selection.
 
