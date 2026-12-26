@@ -1261,17 +1261,18 @@ async function clickSend(job, baselineAssistantCount) {
     throw new Error(`Could not activate ${sendLabelsForJob(job)[0]}: ${activation?.reason || "DOM activation failed"}`);
   }
   await log(`Activated ${sendLabelsForJob(job)[0]}; waiting for provider acceptance evidence`);
-  if (await waitForSendAccepted(job, beforeSend, { timeoutMs: 20_000 })) {
+  if (await waitForSendAccepted(job, beforeSend)) {
     await mutateJob((latest) => ({ ...latest, promptSendState: "accepted" }));
     return;
   }
 
   await captureDiagnostics(job, "send-not-accepted");
-  throw new Error(`${isGrokJob(job) ? "Grok" : "ChatGPT"} message did not leave the composer after activating ${sendLabelsForJob(job)[0]}`);
+  throw new Error(`${isGrokJob(job) ? "Grok" : "ChatGPT"} did not accept the message within 2 minutes of activating ${sendLabelsForJob(job)[0]}`);
 }
 
-async function waitForSendAccepted(job, beforeSend, options = {}) {
-  const timeoutAt = Date.now() + (options.timeoutMs || 15_000);
+async function waitForSendAccepted(job, beforeSend) {
+  // On a slow connection the message has left the composer long before the page shows that the provider has it.
+  const timeoutAt = Date.now() + 2 * 60 * 1000;
   while (Date.now() < timeoutAt) {
     await heartbeat();
     const afterSend = await sendAcceptanceState(job, beforeSend.assistantCount || 0);

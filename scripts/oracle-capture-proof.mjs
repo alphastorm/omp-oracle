@@ -22,7 +22,7 @@ import { sharedBrowserEndpoint, usesSharedBrowser } from '../extensions/oracle/s
 import { appendOracleJobLifecycleEvent, applyOracleJobCleanupWarnings, timedOutRecollectionBinding } from '../extensions/oracle/shared/job-lifecycle-helpers.mjs';
 import { activateDownloadControl, captureExpression, captureDownload, collectNativeDownload, collectionOutcome, composeResearchResponse, durationLabelSeconds, observeConversationExpression, readResearchReportState, redactTransportSecrets, turnContentSha256, validateArtifactBytes } from '../extensions/oracle/worker/response-capture.mjs';
 import { CHATGPT_COMPOSER_EDITOR_SELECTOR, CHATGPT_STOP_CONTROL_SELECTOR, classifyDeepResearchTurn, deriveAssistantCompletionSignature, isChatGptComposerEntry, waitForStationaryControl } from '../extensions/oracle/worker/chatgpt-ui-helpers.mjs';
-import { chatGptGenerationActive, conversationIdFromUrl, isConversationPathUrl, nextMissingTurnReloadState, nextMissingTurnState, nextStaleStopState } from '../extensions/oracle/worker/chatgpt-flow-helpers.mjs';
+import { chatGptGenerationActive, conversationIdFromUrl, isConversationPathUrl, nextMissingTurnReloadState, nextMissingTurnState, nextStaleStopState, providerSendAccepted } from '../extensions/oracle/worker/chatgpt-flow-helpers.mjs';
 
 const root = await mkdtemp(join(tmpdir(), 'oracle-capture-proof-'));
 console.log(`Owned synthetic browser directory: ${root}`);
@@ -617,26 +617,28 @@ ${exchange('o1', 'Review this <span>context-nav.tar.zst</span>', 'own-1', text, 
     assert.equal(await evaluate(`(${waitForStationaryControl.toString()})('#plus', { timeoutMs: 3000 })`), true, 'The control wait ends without animation frames');
 
     // The send state says whether a failure may have followed a prompt the provider received.
-    const sendSource = extract(['clickSend']);
+    const sendSource = extract(['clickSend', 'waitForSendAccepted']);
     const sendStates = [];
-    const runSend = (activation, accepted) => new Function('activation', 'accepted', 'sendStates', `
-      let current = {};
+    const runSend = (activation, acceptedAfterMs) => new Function('activation', 'acceptedAfterMs', 'sendStates', 'providerSendAccepted', `
+      let current = {}, now = 0;
+      const Date = { now: () => now };
+      async function sleep(ms) { now += ms; }
+      async function heartbeat() {}
       async function mutateJob(fn) { current = fn(current); sendStates.push(current.promptSendState); return current; }
       async function waitForSendReady() {}
-      async function sendAcceptanceState() { return {}; }
+      async function sendAcceptanceState() { return { url: 'https://chatgpt.com/' + (now < acceptedAfterMs ? '' : 'c/sent'), assistantCount: 0, stopStreaming: false }; }
       async function activateSendButton() { return activation; }
-      async function waitForSendAccepted() { return accepted; }
       async function captureDiagnostics() {}
       async function log() {}
       function sendLabelsForJob() { return ['Send prompt']; }
       function isGrokJob() { return false; }
       ${sendSource}
-      return clickSend({}, 0);`)(activation, accepted, sendStates);
-    await runSend({ ok: true }, true);
-    assert.deepEqual(sendStates.splice(0), ['attempted', 'accepted']);
-    await assert.rejects(runSend({ ok: false, reason: 'disabled' }, true), /Could not activate/);
+      return clickSend({}, 0);`)(activation, acceptedAfterMs, sendStates, providerSendAccepted);
+    await runSend({ ok: true }, 45_000);
+    assert.deepEqual(sendStates.splice(0), ['attempted', 'accepted'], 'A slow connection must not fail a message that the provider takes');
+    await assert.rejects(runSend({ ok: false, reason: 'disabled' }, 0), /Could not activate/);
     assert.deepEqual(sendStates.splice(0), ['attempted', 'not_sent'], 'A click that never happened sent nothing');
-    await assert.rejects(runSend({ ok: true }, false), /did not leave the composer/);
+    await assert.rejects(runSend({ ok: true }, Infinity), /did not accept the message/);
     assert.deepEqual(sendStates.splice(0), ['attempted'], 'An unconfirmed send may have reached the provider');
   }
   await recollectionCases({ root, origin, pages, evaluate, navigate });
